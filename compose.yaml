@@ -1,0 +1,25 @@
+x-backend: &backend
+  build: ./backend
+  env_file:
+    - path: .env
+      required: false
+  environment:
+    MODEL_DIR: /app/artifacts
+    DATABASE_URL: ${DATABASE_URL:-sqlite:////state/folio.db}
+  volumes:
+    - state:/state
+    - ./backend/artifacts:/app/artifacts:ro
+services:
+  api:
+    <<: *backend
+  refresh:
+    <<: *backend
+    command: python refresh.py --loop
+    depends_on: [api]
+    profiles: [refresh]
+  web:
+    build: ./frontend
+    ports: ["127.0.0.1:8080:80"]
+    depends_on: [api]
+volumes:
+  state:
