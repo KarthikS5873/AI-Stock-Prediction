@@ -1,0 +1,15 @@
+fastapi>=0.116,<1
+uvicorn[standard]>=0.35
+sqlalchemy>=2.0,<2.1
+psycopg[binary]>=3.2
+alembic>=1.16
+httpx>=0.28,<1
+python-dotenv
+argon2-cffi
+email-validator
+yfinance>=0.2.65
+pandas>=2.2,<3
+numpy>=1.26,<2.4
+defusedxml
+scikit-learn>=1.6,<1.9
+joblib
