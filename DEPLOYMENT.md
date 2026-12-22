@@ -1,6 +1,6 @@
 # Deployment notes
 
-For Windows use the [Supabase setup](supabase/README.md). The CLI migration is staged for review. Do not also apply the legacy Alembic bootstrap to the same Supabase database. The FastAPI backend performs privileged SQL writes through the session pooler. Keep its password server-side and verify owner isolation before deployment.
+For Windows use the [Supabase setup](supabase/README.md). The hosted project has all 13 application tables with RLS enabled. The temporary `todos` table has been removed. Auth settings, Storage, Realtime and the Edge Function still require separate approval. The default launcher uses SQLite. Do not apply the legacy Alembic bootstrap to this Supabase database. In hosted mode FastAPI performs privileged SQL writes through the session pooler. Keep its password server-side and verify owner isolation before opening access.
 
 With Docker Compose v2.24 or newer, run `docker compose build`, after configuring the containers separately for your target environment. Start with `docker compose up -d` and open http://127.0.0.1:8080. Add `--profile refresh` before up for the refresh worker. The default SQLite container uses a named volume separate from native SQLite. Trusted native artifacts are mounted read-only. Stop with `docker compose down`. Run one worker per database. PostgreSQL uses a session advisory lock, so use a direct or session-mode connection. SQLite uses a host-local port guard.
 

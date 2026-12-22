@@ -1,6 +1,6 @@
 # Folio India on Supabase
 
-Target project `liwrajbaozogckunvdjd`. The Node package and CLI are in `frontend`. Supabase configuration, functions and migration drafts live at the repository root under `supabase`. Use PowerShell in `frontend` for the CLI commands below.
+Target project `liwrajbaozogckunvdjd`. The Node package and CLI are in `frontend`. Supabase configuration, functions, migrations and drafts live at the repository root under `supabase`. Use PowerShell in `frontend` for the CLI commands below.
 
 ## Local setup and account access
 
@@ -34,16 +34,23 @@ SUPABASE_DB_USER=postgres.liwrajbaozogckunvdjd
 SUPABASE_DB_PASSWORD=
 ```
 
-## Review gates
+## Hosted database
 
-* If public tables exist, read up to three visible values from an approved nonsensitive column with `node --env-file=.env.local check-supabase.mjs TABLE COLUMN`. The check prints only counts. Leave the schema and migration history unchanged. Baseline pulls require separate permission.
-* If empty, obtain permission for a dedicated migration that creates a public-read todos table with a single test title, RLS enabled and no anonymous writes. Verify with `node --env-file=.env.local check-supabase.mjs todos title`, then ask whether to keep or drop it. The application draft stays outside the migration queue.
-* The fresh-install draft in `drafts/` was created with `supabase migration new`. Compare it with the actual schema before promoting it into `migrations/`. It defines 13 tables, owner-scoped reads, private Storage policies and four Realtime sources. Only authenticated users can read their own application rows. FastAPI writes through a privileged database connection and must enforce investor ownership independently.
-* Review the target, SQL, config diff and function separately. Obtain project-owner approval before any hosted writes. Preview a promoted migration with `npx.cmd supabase db push --remote --dry-run --workdir ..` before applying it. Never run the old Alembic bootstrap alongside this migration. Config pushes can overwrite hosted settings, including redirect URLs. Review the full diff against existing settings before publishing. No deployment runs automatically.
+The project applied `20261222060043_verify_folio_connection` for the temporary read test, followed by [20261222060438_deploy_folio_tables](migrations/20261222060438_deploy_folio_tables.sql). The second migration checks the test row before dropping `public.todos`. Keep both files in migration history. Do not run the legacy Alembic bootstrap on this project.
+
+Read-only inspection confirmed RLS on all [13 application tables](../DATABASE_SCHEMA.md). Authenticated users can read their own rows in eight tables. Holdings and transactions check ownership through the parent portfolio. Password hashes, local sessions, caches and the model registry are inaccessible to clients. Anonymous users cannot read application rows. Neither client role has direct write permissions. FastAPI uses a privileged database connection and must enforce investor ownership on each request.
+
+## Pending changes
+
+The [Realtime and Storage draft](drafts/realtime_and_storage.sql) remains outside the migration queue. It proposes four Realtime sources and three object policies. The bucket and Auth settings in `config.toml` and the `portfolio-summary` Edge Function remain local.
+
+Obtain project-owner approval before further hosted writes, including baseline pulls. Create new migrations with `npx.cmd supabase migration new NAME --workdir ..` and preview them with `npx.cmd supabase db push --remote --dry-run --workdir ..`. Review the target, SQL, config diff and functions separately. A config push can overwrite hosted settings, including redirect URLs.
 
 ## Runtime
 
-The normal `start.cmd` uses the existing configuration, which defaults to SQLite. After hosted approval, setup and verification, rebuild with `npm run build` in frontend. Stop the local server and use `start-supabase.cmd` from the repository root. The hosted launcher can write model registry records on startup. Existing SQLite accounts and data are not copied. Run the separate refresh worker with FOLIO_SUPABASE=1 only after approving hosted cache writes.
+The normal `start.cmd` defaults to SQLite. Existing SQLite accounts and data stay local. The hosted launcher can write model registry records on startup. Once the backend credentials are configured and hosted writes are approved, rebuild with `npm run build` in frontend, stop the local server and use `start-supabase.cmd` from the repository root. Run the separate refresh worker with FOLIO_SUPABASE=1 only after approving hosted cache writes.
+
+The following integrations require their corresponding hosted services to be configured and verified.
 
 * Supabase JS handles email registration, password sign-in and recovery. FastAPI validates ES256 access tokens against the project JWKS and checks issuer, audience, expiry and subject.
 * My profile manages private JPG and PNG avatars. Portfolio stores private account-level PDF and CSV files. Paths begin with the authenticated user ID.
@@ -52,4 +59,4 @@ The normal `start.cmd` uses the existing configuration, which defaults to SQLite
 
 ## Validation
 
-Run `npm test`, `npm run test:policies`, `npm run build` and `npm run e2e` in frontend. The policy test runs the draft in embedded Postgres with Auth and Storage stubs. The browser test uses simulated hosted responses and isolated ports. Run `../.venv/Scripts/python -m pytest -q` from backend. These checks do not establish that hosted policies, credentials or callbacks are configured.
+Run `npm test`, `npm run test:policies`, `npm run build` and `npm run e2e` in frontend. The policy test replays both migrations in embedded Postgres with Auth and Storage stubs. It checks the removal guard, access grants and investor isolation. It also tests the pending draft locally. Browser tests use isolated ports and simulate hosted responses. Run `../.venv/Scripts/python -m pytest -q` from backend for the SQLite tests. Hosted sign-in and callbacks still require separate verification.
