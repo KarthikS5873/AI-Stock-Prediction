@@ -1,18 +1,17 @@
-from fastapi import APIRouter, Depends, HTTPException
-
-from auth import current
-from db import db, owned
-
-router = APIRouter(dependencies=[Depends(current)])
+from typing import Literal
 from uuid import UUID
 
+import forecast
 import pandas as pd
-from pydantic import BaseModel, Field
-
 import providers
-from db import Holding, Portfolio, Transaction
+from auth import current
+from db import Holding, Portfolio, Transaction, db, owned
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 from routers.prediction import Symbol, usable
 from routers.profile import preference
+
+router = APIRouter(dependencies=[Depends(current)])
 
 
 class Book(BaseModel):
@@ -42,6 +41,44 @@ def create(body: Book, s=Depends(db), u=Depends(current)):
 @router.get("/portfolios")
 def books(s=Depends(db), u=Depends(current)):
     return owned(s, Portfolio, u).all()
+
+
+class Trade(Entry):
+    side: Literal["buy", "sell"]
+
+
+@router.post("/portfolios/{id}/trades/{symbol}", status_code=201)
+def record_trade(
+    id: UUID, symbol: Symbol, body: Trade, s=Depends(db), u=Depends(current)
+):
+    """Record an externally completed trade. No broker connection."""
+    b = book(s, u, id)
+    holding = s.query(Holding).filter_by(portfolio_id=b.id, symbol=symbol)
+    n = body.quantity
+    if body.side == "buy":
+        total = Holding.quantity + n
+        if not holding.first():
+            s.add(Holding(portfolio_id=b.id, symbol=symbol, quantity=n, cost=body.cost))
+        elif not holding.filter(total <= 100000000).update(
+            {
+                Holding.cost: (Holding.quantity * Holding.cost + n * body.cost) / total,
+                Holding.quantity: total,
+            },
+            synchronize_session=False,
+        ):
+            raise HTTPException(422, "Holding exceeds quantity limit.")
+    else:
+        if not holding.filter(Holding.quantity >= n).update(
+            {Holding.quantity: Holding.quantity - n}, synchronize_session=False
+        ):
+            raise HTTPException(422, "Insufficient shares.")
+        holding.filter(Holding.quantity == 0).delete(synchronize_session=False)
+    trade = Transaction(
+        portfolio_id=b.id, symbol=symbol, action=body.side, quantity=n, cost=body.cost
+    )
+    s.add(trade)
+    s.commit()
+    return trade
 
 
 @router.put("/portfolios/{id}/{symbol}")
@@ -99,15 +136,36 @@ def valuation(id: UUID, s=Depends(db), u=Depends(current)):
     positions = []
     series = {}
     basis = 0
+    try:
+        days = providers.calendar() if holdings else []
+    except ValueError:
+        days = []
     for h in holdings:
         feed = providers.prices(h.symbol)
         rows = feed.pop("data")
         basis += h.quantity * h.cost
         item = dict(symbol=h.symbol, cost=h.cost, quantity=h.quantity, **feed)
-        if usable(rows) and feed["status"] != "stale":
+        if (
+            usable(rows)
+            and feed["status"] != "stale"
+            and days
+            and rows[-1]["date"] == days[-1]
+        ):
             last = rows[-1]
             value = h.quantity * last["close"]
             item.update(date=last["date"], value=value, price=last["close"])
+            item["profit"] = value - h.quantity * h.cost
+            try:
+                prediction = forecast.infer(
+                    h.symbol, rows, h.symbol not in forecast.registry, calendar=days
+                )
+                item.update(
+                    forecast=prediction["returns"]["Ensemble"],
+                    horizon=prediction["horizon"],
+                    model=prediction["model"],
+                )
+            except (KeyError, ValueError):
+                pass
             series[h.symbol] = {
                 r["date"]: r["adjusted"] / last["adjusted"] * value for r in rows
             }
@@ -122,6 +180,14 @@ def valuation(id: UUID, s=Depends(db), u=Depends(current)):
             value = float(total.iloc[-1])
             for r in positions:
                 r["weight"] = r["value"] / value
+            covered = [r for r in positions if "forecast" in r]
+            result["covered_weight"] = sum(r["weight"] for r in covered)
+            if (
+                len(covered) == len(positions)
+                and len({r["horizon"] for r in covered}) == 1
+            ):
+                result["horizon"] = covered[0]["horizon"]
+                result["forecast"] = sum(r["weight"] * r["forecast"] for r in covered)
             result.update(
                 value=value,
                 gain=value / basis - 1,

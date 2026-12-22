@@ -1,14 +1,11 @@
-from fastapi import APIRouter, Depends
-
-from auth import current
-from db import db
-
-router = APIRouter(dependencies=[Depends(current)])
-from sqlalchemy import func
-
 import forecast
 import providers
-from db import Fund, Market, News
+from auth import current
+from db import Fund, Market, News, db
+from fastapi import APIRouter, Depends
+from sqlalchemy import func
+
+router = APIRouter(dependencies=[Depends(current)])
 
 
 @router.get("/monitoring")
@@ -19,5 +16,8 @@ def status(s=Depends(db)):
             t.__tablename__: s.query(func.max(t.fetched)).scalar()
             for t in [Market, Fund, News]
         },
-        models=[v["meta"] for v in forecast.registry.values()],
+        models=[
+            {k: v for k, v in bundle["meta"].items() if k not in ("path", "by_stock")}
+            for bundle in forecast.registry.values()
+        ],
     )

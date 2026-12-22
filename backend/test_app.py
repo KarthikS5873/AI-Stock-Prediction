@@ -7,17 +7,23 @@ os.environ.update(
     DATABASE_URL="sqlite:///" + str(Path(tmp.name) / "test.db"),
     MODEL_DIR=tmp.name,
     SUPABASE_URL="",
+    FOLIO_REFRESH="0",
 )
+import forecast
 import numpy as np
 import pandas as pd
-import pytest
-from fastapi.testclient import TestClient
-
-import forecast
 import providers
+import pytest
 from db import Response, Session, engine, now
+from fastapi.testclient import TestClient
 from main import app
 from routers.profile import score
+
+
+def setup_module():
+    from db import Base
+
+    Base.metadata.create_all(engine)
 
 
 def teardown_module():
@@ -42,7 +48,9 @@ def register(c, email):
 def mock_prices(symbol):
     # Deterministic fixtures used only for tests
     rows = []
-    for i, day in enumerate(pd.date_range(end=now().date(), periods=245)):
+    for i, day in enumerate(
+        pd.date_range(end=now().date() - pd.Timedelta(days=1), periods=245)
+    ):
         p = 100 + i * 0.1 + np.sin(i + (symbol == "B"))
         rows.append(
             dict(
@@ -124,6 +132,31 @@ def test_no_leakage():
     assert tr[-1][1] < va[0][0] and va[-1][1] < te[0][0]
 
 
+def test_missing_session():
+    rows = mock_prices("A")["data"]
+    calendar = [r["date"] for r in rows]
+    broken = rows[:120] + rows[121:]
+    samples = list(forecast.samples("A", broken, 5, calendar=calendar))
+    assert samples and all(
+        end < calendar[120] or day >= calendar[150] for day, end, *_ in samples
+    )
+    with pytest.raises(ValueError):
+        forecast.recent(broken[:-1], calendar)
+
+
+def test_constituent_fallback(monkeypatch):
+    from types import SimpleNamespace
+
+    csv = "Company Name,Industry,Symbol,Series\n" + "".join(
+        f"Company {i},Tech,S{i},EQ\n" for i in range(50)
+    )
+    options = iter(["<html>blocked</html>", csv])
+    monkeypatch.setattr(
+        providers, "get", lambda url: SimpleNamespace(text=next(options))
+    )
+    assert len(providers.constituents()["data"]) == 50
+
+
 def test_pool(client, monkeypatch):
     data = {k: mock_prices(k)["data"] for k in "AB"}
     meta = forecast.train(
@@ -150,4 +183,128 @@ def test_individual():
     forecast.train("A", {"A": rows}, quick=True)
     forecast.load()
     r = forecast.infer("A", rows, explain="LSTM")
-    assert len(r["returns"]) == 4 and r["ablation"]
+    assert len(r["returns"]) == 5 and r["ablation"]
+    assert r["interval"][0] <= r["returns"]["Ensemble"] <= r["interval"][1]
+    meta = forecast.registry["A"]["meta"]
+    assert len(meta["folds"]) == 2
+    for fold in meta["folds"]:
+        assert fold["fit_end"] < fold["start"] < fold["end"] < meta["calibration"][0]
+    assert meta["calibration"][1] < meta["test"][0]
+
+
+def test_trades_and_batch(client, monkeypatch):
+    monkeypatch.setattr(providers, "prices", mock_prices)
+    owner = register(client, "records@example.com")
+    other = register(client, "outsider@example.com")
+    url = "/api/v1/portfolios"
+    book = client.post(url, headers=owner, json={"name": "Stocks"}).json()
+    path = url + "/" + book["id"]
+
+    def trade(symbol, side, n, cost, headers=owner):
+        return client.post(
+            path + "/trades/" + symbol,
+            headers=headers,
+            json=dict(side=side, quantity=n, cost=cost),
+        )
+
+    assert trade("A", "buy", 1, 30, other).status_code == 404
+    assert trade("A", "buy", 2, 100).status_code == 201
+    assert trade("A", "buy", 2, 150).status_code == 201
+    assert trade("A", "sell", 5, 120).status_code == 422
+    assert trade("A", "sell", 1, 120).status_code == 201
+    assert trade("B", "buy", 1, 80).status_code == 201
+
+    def fake(symbol, rows, pooled=False, explain=None, calendar=None):
+        if symbol not in forecast.registry:
+            raise KeyError(symbol)
+        return dict(
+            symbol=symbol,
+            date=rows[-1]["date"],
+            horizon=5,
+            model=symbol,
+            returns={"Ensemble": 0.01 if symbol == "A" else -0.02},
+        )
+
+    monkeypatch.setattr(forecast, "infer", fake)
+    monkeypatch.setattr(forecast, "registry", {"A": {}})
+    partial = client.get(path, headers=owner).json()
+    assert "forecast" not in partial and 0 < partial["covered_weight"] < 1
+    forecast.registry["B"] = {}
+    full = client.get(path, headers=owner).json()
+    assert full["basis"] == 455 and len(full["transactions"]) == 4
+    assert full["forecast"] == pytest.approx(
+        sum(r["forecast"] * r["weight"] for r in full["positions"])
+    )
+    assert trade("A", "sell", 3, 90).status_code == 201
+    assert client.get(path, headers=owner).json()["basis"] == 80
+    endpoint = "/api/v1/predictions"
+    batch = client.post(
+        endpoint + "/batch", headers=owner, json={"symbols": ["A", "B", "A", "MISSING"]}
+    ).json()
+    assert len(batch["results"]) == 2 and "MISSING" in batch["errors"]
+    assert len(client.get(endpoint, headers=owner).json()) == 2
+    assert not client.get(endpoint, headers=other).json()
+
+
+def test_observed_outcomes():
+    from routers.prediction import realized
+
+    result = dict(date="a", horizon=2)
+    assert realized(result, {"a": 10, "b": 12}, ["a", "b"]) is None
+    assert realized(result, {"a": 10, "c": 12}, ["a", "b", "c"])[
+        "value"
+    ] == pytest.approx(0.2)
+
+
+def test_official_terminal_anchor(monkeypatch):
+    from datetime import date
+
+    monkeypatch.setattr(
+        providers,
+        "daily_equities",
+        lambda day: {
+            "A": dict(
+                PREV_CLOSE=100,
+                OPEN_PRICE=101,
+                HIGH_PRICE=103,
+                LOW_PRICE=99,
+                CLOSE_PRICE=102,
+                TTL_TRD_QNTY=12,
+            )
+        },
+    )
+    yesterday = dict(close=100, adjusted=100)
+    assert providers.official_close("A", date.today(), yesterday)["adjusted"] == 102
+    yesterday["adjusted"] = 95
+    assert providers.official_close("A", date.today(), yesterday) is None
+
+
+def test_close_cutoff_and_calendar(monkeypatch):
+    from datetime import date, datetime, timezone
+
+    instant = datetime(2026, 12, 22, 10, 29, tzinfo=timezone.utc)
+    monkeypatch.setattr(providers, "now", lambda: instant)
+    assert not providers.completed(date(2026, 12, 22))
+    assert providers.completed(date(2026, 12, 21))
+    instant = instant.replace(minute=30)
+    assert providers.completed(date(2026, 12, 22))
+    monkeypatch.setattr(
+        providers,
+        "prices",
+        lambda _: dict(
+            status="cached", data=[dict(date="2026-12-01"), dict(date="2026-12-22")]
+        ),
+    )
+    with pytest.raises(ValueError):
+        providers.calendar()
+
+
+def test_price_cache_does_not_regress(monkeypatch):
+    from db import Market
+
+    key = "price:TEST"
+    monkeypatch.setattr(providers.time, "sleep", lambda _: None)
+    original = mock_prices("A")["data"]
+    providers.cached(Market, key, "fixture", 0, lambda: original)
+    feed = providers.cached(Market, key, "fixture", 0, lambda: original[:-1])
+    assert feed["status"] == "stale" and feed["data"] == original

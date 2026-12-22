@@ -7,11 +7,10 @@ from pathlib import Path
 import joblib
 import numpy as np
 import pandas as pd
+from db import Model, Session, now
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from sklearn.preprocessing import StandardScaler
-
-from db import Model, Session, now
 
 ROOT = Path(os.getenv("MODEL_DIR", "artifacts"))
 FEATURES = [
@@ -22,6 +21,11 @@ FEATURES = [
     "trend_20",
     "range",
     "volume_change",
+    "rsi_14",
+    "atr_14",
+    "volume_ratio",
+    "macd",
+    "band_position",
 ]
 WINDOW = 10
 registry = {}
@@ -38,14 +42,66 @@ def features(rows, horizon):
     df["trend_20"] = p / p.rolling(20).mean() - 1
     df["range"] = (df.high - df.low) / df.close
     df["volume_change"] = np.log1p(df.volume).diff()
+    change = p.diff()
+    activity = change.abs().rolling(14).mean()
+    df["rsi_14"] = (
+        change.clip(lower=0).rolling(14).mean() / activity.replace(0, np.nan)
+    ).where(activity != 0, 0.5)
+    high, low = df.high * p / df.close, df.low * p / df.close
+    spread = pd.concat(
+        [high - low, (high - p.shift()).abs(), (low - p.shift()).abs()], axis=1
+    ).max(axis=1)
+    df["atr_14"] = spread.rolling(14).mean() / p
+    df["volume_ratio"] = df.volume / df.volume.rolling(20).mean().clip(lower=1)
+    df["macd"] = (
+        p.ewm(span=12, adjust=False).mean() - p.ewm(span=26, adjust=False).mean()
+    ) / p
+    df["band_position"] = (p - p.rolling(20).mean()) / p.rolling(20).std().clip(
+        lower=1e-9
+    )
     df["y"] = p.shift(-horizon) / p - 1
     df["end"] = df.index.to_series().shift(-horizon)
     return df.replace([np.inf, -np.inf], np.nan).dropna(subset=FEATURES)
 
 
-def samples(symbol, rows, horizon, intervals=None):
+def segments(rows, calendar):
+    """Break at missing benchmark sessions. Never interpolate a missing observation."""
+    if not calendar:
+        raise ValueError("Missing benchmark calendar")
+    positions = {day: i for i, day in enumerate(calendar)}
+    block = []
+    previous = -1
+    for row in rows:
+        i = positions.get(row["date"])
+        if i is None:
+            continue
+        if i != previous + 1 and block:
+            yield block
+            block = []
+        block.append(row)
+        previous = i
+    if block:
+        yield block
+
+
+def recent(rows, calendar):
+    if not rows or not calendar or rows[-1]["date"] != calendar[-1]:
+        raise ValueError("Stock and index dates differ")
+    block = list(segments(rows, calendar))[-1]
+    if len(block) < WINDOW + 20:
+        raise ValueError("Missing recent sessions")
+    return block
+
+
+def samples(symbol, rows, horizon, intervals=None, calendar=None):
+    if calendar is not None:
+        for block in segments(rows, calendar):
+            if len(block) >= WINDOW + 20 + horizon:
+                yield from samples(symbol, block, horizon, intervals)
+        return
     df = features(rows, horizon)
-    for i in range(WINDOW - 1, len(df)):
+    array = df[FEATURES].to_numpy()
+    for i in range(WINDOW - 1, len(df) - horizon):
         day = df.index[i]
         if intervals is not None and not any(
             start <= day <= end for start, end in intervals
@@ -55,7 +111,7 @@ def samples(symbol, rows, horizon, intervals=None):
             day,
             df.end.iloc[i],
             symbol,
-            df[FEATURES].iloc[i - WINDOW + 1 : i + 1].to_numpy(),
+            array[i - WINDOW + 1 : i + 1],
             df.y.iloc[i],
         )
 
@@ -135,7 +191,19 @@ def matrix(seq, symbols, names):
     return x
 
 
-def train(name, data, horizon=5, membership=None, quick=False):
+def walk_forward(items):
+    """Expanding training windows with purged forward labels, before the final test."""
+    days = sorted({v[0] for v in items})
+    cuts = [days[int(len(days) * f)] for f in (0.40, 0.54, 0.68, 0.82)]
+    for start, stop in zip(cuts, cuts[1:]):
+        fit = [v for v in items if v[1] < start]
+        check = [v for v in items if start <= v[0] and v[1] < stop]
+        if len(check) < 10 or len(fit) < 30:
+            raise ValueError("Insufficient walk-forward history")
+        yield fit, check
+
+
+def train(name, data, horizon=5, membership=None, quick=False, calendar=None):
     from lightgbm import LGBMRegressor
     from xgboost import XGBRegressor
 
@@ -147,10 +215,21 @@ def train(name, data, horizon=5, membership=None, quick=False):
     items = [
         v
         for symbol, rows in data.items()
-        for v in samples(symbol, rows, horizon, membership[symbol] if pooled else None)
+        for v in samples(
+            symbol, rows, horizon, membership[symbol] if pooled else None, calendar
+        )
         if pd.notna(v[1])
     ]
-    tr, va, te = split(items)
+    if pooled:
+        missing = set(data) - {v[2] for v in items}
+        if missing:
+            raise ValueError(
+                "No eligible observations for " + ", ".join(sorted(missing))
+            )
+    _, _, te = split(items)
+    folds = list(walk_forward(items))
+    # Last validation block is reserved for uncertainty calibration only.
+    tr, va = folds.pop()
     names = sorted(set(v[2] for v in tr))
     if pooled and len(names) < 2:
         raise ValueError("Insufficient training constituents")
@@ -176,19 +255,61 @@ def train(name, data, horizon=5, membership=None, quick=False):
     pred = {"Zero return": np.zeros_like(ty)}
     losses = {}
     params = {}
+    validation = [(unpack(fit), unpack(check)) for fit, check in folds]
+    targets = np.concatenate([check[2] for _, check in validation])
+    out_of_fold = {}
+    calibration = {}
     for label, build in builders.items():
-        a, b, c = (S, VS, TS) if label == "LSTM" else (X, V, T)
+        index = int(label == "LSTM")
         choices = []
         for depth in (3, 6):
-            m = build(depth).fit(a, y)
-            choices.append((float(mean_squared_error(vy, m.predict(b))), depth, m))
-        losses[label], params[label], models[label] = min(choices, key=lambda x: x[0])
-        pred[label] = models[label].predict(c)
-    weights = {}
-    if pooled:
-        inv = {k: 1 / max(v, 1e-12) for k, v in losses.items()}
-        weights = {k: v / sum(inv.values()) for k, v in inv.items()}
-        pred["Ensemble"] = sum(pred[k] * w for k, w in weights.items())
+            predictions = np.concatenate(
+                [
+                    build(depth).fit(fit[index], fit[2]).predict(check[index])
+                    for fit, check in validation
+                ]
+            )
+            choices.append(
+                (float(mean_squared_error(targets, predictions)), depth, predictions)
+            )
+        losses[label], params[label], out_of_fold[label] = min(
+            choices, key=lambda x: x[0]
+        )
+        model = build(params[label]).fit((X, S)[index], y)
+        models[label] = model
+        calibration[label] = model.predict((V, VS)[index])
+        pred[label] = model.predict((T, TS)[index])
+
+    inv = {k: 1 / max(v, 1e-12) for k, v in losses.items()}
+    weights = {k: v / sum(inv.values()) for k, v in inv.items()}
+
+    def blend(values):
+        return sum(values[k] * w for k, w in weights.items())
+
+    # Tune shrinkage toward zero only on earlier, out-of-fold predictions.
+    raw = blend(out_of_fold)
+    scale = min(
+        (0.1, 0.25, 0.5, 1.0), key=lambda f: mean_squared_error(targets, raw * f)
+    )
+    pred["Ensemble"] = blend(pred) * scale
+    residuals = np.abs(vy - blend(calibration) * scale)
+    radius = float(np.quantile(residuals, 0.9, method="higher"))
+    coverage = float(np.mean(np.abs(ty - pred["Ensemble"]) <= radius))
+    fold_metrics = []
+    offset = 0
+    for fit, check in folds:
+        part = slice(offset, offset + len(check))
+        fold_metrics.append(
+            dict(
+                fit_end=max(v[1] for v in fit),
+                start=min(v[0] for v in check),
+                end=max(v[1] for v in check),
+                n=len(check),
+                ensemble=metrics(targets[part], raw[part] * scale)["rmse"],
+                baseline=metrics(targets[part], np.zeros(len(check)))["rmse"],
+            )
+        )
+        offset += len(check)
 
     def report(mask):
         return {k: metrics(ty[mask], p[mask]) for k, p in pred.items()}
@@ -203,6 +324,7 @@ def train(name, data, horizon=5, membership=None, quick=False):
                 by_stock[n]["Individual RF"] = metrics(
                     ty[test_mask], single.predict(TS[test_mask, -1])
                 )
+    last_test_day = max(v[0] for v in te)
     stamp = now()
     meta = dict(
         name=name,
@@ -210,8 +332,23 @@ def train(name, data, horizon=5, membership=None, quick=False):
         trained=stamp.isoformat(),
         horizon=horizon,
         symbols=names,
+        # New constituents share the all-zero stock encoding used in evaluation.
+        eligible=(
+            sorted(
+                n
+                for n, periods in membership.items()
+                if any(start <= last_test_day <= end for start, end in periods)
+            )
+            if pooled
+            else names
+        ),
         features=FEATURES + (["stock_" + n for n in names] if pooled else []),
         weights=weights,
+        scale=scale,
+        folds=fold_metrics,
+        calibration=[min(v[0] for v in va), max(v[1] for v in va)],
+        radius=radius,
+        coverage=coverage,
         period=[min(v[0] for v in tr), max(v[1] for v in tr)],
         test=[min(v[0] for v in te), max(v[1] for v in te)],
         metrics=report(slice(None)),
@@ -243,6 +380,10 @@ def load():
         try:
             bundle = joblib.load(path)
             meta = bundle["meta"]
+            if "LSTM" in bundle["models"]:
+                import torch
+
+                torch.set_num_threads(2)
             if meta["features"][: len(FEATURES)] != FEATURES:
                 raise ValueError("feature schema mismatch")
             with Session() as s:
@@ -261,10 +402,12 @@ def load():
             logging.exception("Cannot load %s", path.name)
 
 
-def infer(symbol, rows, pooled=False, explain=None):
+def infer(symbol, rows, pooled=False, explain=None, calendar=None):
+    if calendar is not None:
+        rows = recent(rows, calendar)
     bundle = registry["POOLED" if pooled else symbol]
     meta = bundle["meta"]
-    if symbol not in meta["symbols"]:
+    if symbol not in meta.get("eligible", meta["symbols"]):
         raise KeyError(symbol)
     frame = features(rows, meta["horizon"])
     if len(frame) < WINDOW or frame.index[-1] != rows[-1]["date"]:
@@ -275,8 +418,12 @@ def infer(symbol, rows, pooled=False, explain=None):
         k: float(m.predict(seq if k == "LSTM" else x)[0])
         for k, m in bundle["models"].items()
     }
-    if pooled:
-        values["Ensemble"] = sum(values[k] * w for k, w in meta["weights"].items())
+    values["Ensemble"] = meta["scale"] * sum(
+        values[k] * w for k, w in meta["weights"].items()
+    )
+    if not all(np.isfinite(v) for v in values.values()):
+        raise ValueError("Non-finite prediction")
+    center = values["Ensemble"]
     result = dict(
         symbol=symbol,
         date=frame.index[-1],
@@ -284,8 +431,11 @@ def infer(symbol, rows, pooled=False, explain=None):
         version=meta["version"],
         horizon=meta["horizon"],
         returns=values,
+        interval=[center - meta["radius"], center + meta["radius"]],
+        coverage=meta["coverage"],
     )
-    result["test_rmse"] = {key: val["rmse"] for key, val in meta["metrics"].items()}
+    scores = meta["by_stock"].get(symbol, {})
+    result["test_rmse"] = {key: val["rmse"] for key, val in scores.items()}
     if explain:
         model = bundle["models"][explain]
         names = meta["features"]

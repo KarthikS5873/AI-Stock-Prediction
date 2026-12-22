@@ -1,20 +1,22 @@
+import logging
 import socket
 import sys
-import time
-
-from sqlalchemy import text
+from threading import Event
 
 import providers
 from db import Base, engine
+from sqlalchemy import text
 
 
-def refresh():
+def refresh(stop):
     for fn in [
         providers.constituents,
         lambda: providers.prices("^NSEI"),
         providers.news,
         providers.amfi,
     ]:
+        if stop.is_set():
+            return
         result = fn()
         print(result["source"], result["status"], result["fetched"], flush=True)
         if fn == providers.constituents:
@@ -22,10 +24,11 @@ def refresh():
     for row in stocks:
         feed = providers.prices(row["symbol"])
         print(row["symbol"], feed["status"], flush=True)
-        time.sleep(2)
+        if stop.wait(1):
+            return
 
 
-if __name__ == "__main__":
+def run(stop, loop):
     with engine.connect() as conn, socket.socket() as guard:
         if engine.dialect.name == "sqlite":
             guard.bind(("127.0.0.1", 47892))
@@ -33,8 +36,16 @@ if __name__ == "__main__":
         elif not conn.scalar(text("SELECT pg_try_advisory_lock(192735)")):
             sys.exit("Already refreshing")
         conn.commit()
-        while True:
-            refresh()
-            if "--loop" not in sys.argv:
+        while not stop.is_set():
+            try:
+                refresh(stop)
+            except Exception:
+                if not loop:
+                    raise
+                logging.exception("Market refresh failed")
+            if not loop or stop.wait(600):
                 break
-            time.sleep(3600)
+
+
+if __name__ == "__main__":
+    run(Event(), "--loop" in sys.argv)
