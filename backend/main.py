@@ -1,15 +1,16 @@
 import logging
+import os
 from contextlib import asynccontextmanager
-
-from fastapi import Depends, FastAPI
-from fastapi.responses import JSONResponse
-from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
+from threading import Event, Thread
 
 import auth
 import forecast
 from db import Base, db, engine
+from fastapi import Depends, FastAPI
+from fastapi.responses import JSONResponse
 from routers import monitoring, mutual_funds, portfolio, prediction, profile, screener
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 
 @asynccontextmanager
@@ -17,7 +18,15 @@ async def lifespan(app):
     if engine.dialect.name == "sqlite":
         Base.metadata.create_all(engine)
     forecast.load()
-    yield
+    stop = Event()
+    if os.environ.get("FOLIO_REFRESH") == "1":
+        from refresh import run
+
+        Thread(target=run, args=(stop, True), daemon=True).start()
+    try:
+        yield
+    finally:
+        stop.set()
 
 
 app = FastAPI(title="Folio India", lifespan=lifespan)
@@ -39,6 +48,7 @@ def health(s=Depends(db)):
     return {
         "database": engine.dialect.name,
         "auth": "Supabase" if auth.supabase else "local",
+        "supabase_url": auth.supabase or None,
         "models": len(forecast.registry),
     }
 

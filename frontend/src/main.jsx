@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
+import { cloud, configureCloud, cloudLogin, listenForChanges } from "./cloud";
+import { PrivateFiles } from "./PrivateFiles";
 import { createRoot } from "react-dom/client";
 import {
   BrowserRouter,
@@ -84,6 +86,14 @@ function Login({ enter }) {
           </p>
           <Form
             submit={async (body) => {
+              if (cloud) {
+                const session = await cloudLogin(signup, body);
+                if (!session)
+                  show(
+                    "Check your inbox to confirm your email before signing in.",
+                  );
+                return;
+              }
               let r = await api.post(
                 signup ? "/auth/register" : "/auth/login",
                 body,
@@ -119,6 +129,27 @@ function Login({ enter }) {
               />
             </label>
           </Form>
+          {cloud && !signup && (
+            <details>
+              <summary>Forgot password?</summary>
+              <Form
+                label="Send recovery email"
+                submit={async ({ email }) => {
+                  const { error } = await cloud.auth.resetPasswordForEmail(
+                    email,
+                    { redirectTo: location.origin },
+                  );
+                  if (error) throw error;
+                  show("Check your inbox for a recovery link.");
+                }}
+              >
+                <label>
+                  Recovery email
+                  <input type="email" name="email" required />
+                </label>
+              </Form>
+            </details>
+          )}
           {notice && <p role="status">{notice}</p>}
           <p>
             {signup ? "Already registered?" : "New to Folio?"}{" "}
@@ -231,6 +262,7 @@ function SettingsPage({ user, refresh }) {
           }
         </Load>
       </Card>
+      {cloud && <PrivateFiles avatar />}
       <Card title="Investor details">
         <p>{user.email}</p>
         <Form
@@ -324,8 +356,47 @@ function Workspace({ user, refresh, exit }) {
   );
 }
 function App() {
-  const [token, set] = useState(sessionStorage.token);
-  const req = useData(token ? "/profile" : null);
+  const [token, set] = useState(cloud ? null : sessionStorage.token);
+  const [recovering, recover] = useState(false);
+  const [ready, markReady] = useState(!cloud);
+  useEffect(() => {
+    if (!cloud) return;
+    const { data } = cloud.auth.onAuthStateChange((event, session) => {
+      if (event === "PASSWORD_RECOVERY") recover(true);
+      if (event === "SIGNED_OUT") recover(false);
+      set(session?.user.id);
+      markReady(true);
+    });
+    return () => data.subscription.unsubscribe();
+  }, []);
+  useEffect(() => listenForChanges(token), [token]);
+  if (!ready) return <main className="desk">Restoring your session…</main>;
+  if (recovering)
+    return (
+      <main className="desk">
+        <Card title="Reset password">
+          <Form
+            label="Update password"
+            submit={async ({ password }) => {
+              const { error } = await cloud.auth.updateUser({ password });
+              if (error) throw error;
+              recover(false);
+            }}
+          >
+            <label>
+              New password
+              <input
+                name="password"
+                type="password"
+                autoComplete="new-password"
+                minLength="10"
+                required
+              />
+            </label>
+          </Form>
+        </Card>
+      </main>
+    );
   if (!token)
     return (
       <Login
@@ -335,6 +406,10 @@ function App() {
         }}
       />
     );
+  return <SignedIn key={token} />;
+}
+function SignedIn() {
+  const req = useData("/profile");
   return (
     <Load req={req}>
       {(u) => (
@@ -342,6 +417,11 @@ function App() {
           user={u}
           refresh={req.retry}
           exit={async () => {
+            if (cloud) {
+              const { error } = await cloud.auth.signOut({ scope: "local" });
+              if (error) alert(error.message);
+              return;
+            }
             try {
               await api.post("/auth/logout");
             } finally {
@@ -354,8 +434,20 @@ function App() {
     </Load>
   );
 }
-createRoot(document.getElementById("root")).render(
-  <BrowserRouter>
-    <App />
-  </BrowserRouter>,
-);
+const root = createRoot(document.getElementById("root"));
+configureCloud()
+  .then(() =>
+    root.render(
+      <BrowserRouter>
+        <App />
+      </BrowserRouter>,
+    ),
+  )
+  .catch((error) =>
+    root.render(
+      <main className="desk">
+        <p role="alert">{error.message}</p>
+        <button onClick={() => location.reload()}>Retry</button>
+      </main>,
+    ),
+  );

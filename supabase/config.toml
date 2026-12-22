@@ -1,0 +1,30 @@
+project_id = "ai-stock-prediction"
+
+[auth]
+enabled = true
+site_url = "http://127.0.0.1:8000"
+additional_redirect_urls = ["http://127.0.0.1:5173", "http://localhost:5173", "http://localhost:8000"]
+
+[auth.email]
+enabled = true
+enable_confirmations = true
+
+[realtime]
+enabled = true
+
+[storage]
+enabled = true
+
+[storage.buckets.portfolio-documents]
+public = false
+file_size_limit = "5MiB"
+allowed_mime_types = ["application/pdf", "text/csv"]
+
+[storage.buckets.investor-avatars]
+public = false
+file_size_limit = "2MiB"
+allowed_mime_types = ["image/png", "image/jpeg"]
+
+[functions.portfolio-summary]
+enabled = true
+verify_jwt = true

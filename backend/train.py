@@ -1,40 +1,99 @@
+"""Prepare local bundles from observed NSE sessions, one failure per ticker."""
+
 import argparse
 import csv
 import re
+from datetime import date
 
-from forecast import train
-from providers import prices
+import providers
+from db import Base, engine
+from forecast import recent, train
 
-if __name__ == "__main__":
+
+def membership(path):
+    periods = {}
+    with open(path, encoding="utf-8-sig") as f:
+        for row in csv.DictReader(f):
+            start, end = (
+                date.fromisoformat(row[k]).isoformat() for k in ("start", "end")
+            )
+            if start > end:
+                raise ValueError("Membership interval is reversed")
+            periods.setdefault(row["symbol"], []).append((start, end))
+    if len(periods) < 2:
+        raise ValueError("Supply at least two dated constituents")
+    return periods
+
+
+def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("symbol", help="NSE symbol or POOLED")
+    parser.add_argument("symbols", nargs="+", help="NSE tickers, NIFTY50 or POOLED")
     parser.add_argument(
-        "--membership", help="CSV with symbol,start,end (inclusive ISO dates)"
+        "--membership", help="CSV with symbol,start,end inclusive ISO dates"
     )
     parser.add_argument("--horizon", type=int, default=5)
     args = parser.parse_args()
-    membership = {}
-    if args.symbol == "POOLED":
+    if engine.dialect.name == "sqlite":
+        Base.metadata.create_all(engine)
+    symbols = list(dict.fromkeys(s.upper() for s in args.symbols))
+    pooled = symbols == ["POOLED"]
+    periods = {}
+    if pooled:
         if not args.membership:
             parser.error("Supply dated membership")
-        with open(args.membership) as f:
-            for row in csv.DictReader(f):
-                membership.setdefault(row["symbol"], []).append(
-                    (row["start"], row["end"])
-                )
+        periods = membership(args.membership)
+        symbols = list(periods)
+    elif symbols == ["NIFTY50"]:
+        feed = providers.constituents()
+        if not feed["data"] or feed["status"] == "stale":
+            parser.error("No current NIFTY list. Supply explicit symbols instead.")
+        symbols = [r["symbol"] for r in feed["data"]]
+    if any(
+        not re.fullmatch("[A-Z0-9&-]{1,25}", s) or s in ("NIFTY50", "POOLED")
+        for s in symbols
+    ):
+        parser.error("Invalid ticker or mixed training modes")
+    calendar = providers.calendar()
     data = {}
-    for symbol in membership or [args.symbol]:
-        if not re.fullmatch("[A-Z0-9&-]{1,25}", symbol):
-            parser.error("Invalid NSE ticker")
-        from db import Base, engine
-
-        if engine.dialect.name == "sqlite":
-            Base.metadata.create_all(engine)
-        feed = prices(symbol)
-        rows = feed["data"] if feed["status"] != "stale" else None
-        if not rows:
-            raise RuntimeError(
-                f"Missing history for {symbol}. Resolve before training."
+    failed = []
+    for symbol in symbols:
+        try:
+            feed = providers.prices(symbol)
+            if (
+                not pooled
+                and feed["status"] == "cached"
+                and feed["data"]
+                and feed["data"][-1]["date"] != calendar[-1]
+            ):
+                feed = providers.prices(symbol, refresh=True)
+            rows = feed["data"]
+            if not rows or feed["status"] == "stale":
+                raise ValueError("No reliable price history")
+            if pooled:
+                data[symbol] = rows
+                continue
+            recent(rows, calendar)
+            meta = train(symbol, {symbol: rows}, args.horizon, calendar=calendar)
+            scores = meta["metrics"]
+            print(
+                symbol,
+                len(rows),
+                meta["test"],
+                "ensemble / zero RMSE",
+                scores["Ensemble"]["rmse"],
+                scores["Zero return"]["rmse"],
+                flush=True,
             )
-        data[symbol] = rows
-    print(train(args.symbol, data, args.horizon, membership))
+        except Exception as exc:
+            failed.append(symbol)
+            print(symbol, "failed:", exc, flush=True)
+    if failed:
+        raise SystemExit("Failed symbols: " + ", ".join(failed))
+    if pooled:
+        print(
+            train("POOLED", data, args.horizon, periods, calendar=calendar)["metrics"]
+        )
+
+
+if __name__ == "__main__":
+    main()

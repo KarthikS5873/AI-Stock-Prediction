@@ -13,3 +13,4 @@ numpy>=1.26,<2.4
 defusedxml
 scikit-learn>=1.6,<1.9
 joblib
+PyJWT[crypto]>=2.10.1,<3

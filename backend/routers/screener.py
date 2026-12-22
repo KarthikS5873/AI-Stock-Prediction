@@ -1,16 +1,14 @@
-from fastapi import APIRouter, Depends, Query
-
-from auth import current
-from db import db, now, owned
-
-router = APIRouter(dependencies=[Depends(current)])
 from datetime import timezone
 
 import forecast
 import providers as feeds
-from db import Market, Watch
+from auth import current
+from db import Market, Watch, db, now, owned
+from fastapi import APIRouter, Depends, Query
 from routers.prediction import Symbol, usable
 from routers.profile import preference, rank
+
+router = APIRouter(dependencies=[Depends(current)])
 
 
 @router.get("/index")
@@ -29,6 +27,11 @@ def detail(symbol: Symbol):
     if feed["data"]:
         feed["indicators"] = feeds.summary(feed["data"])
     return feed
+
+
+@router.get("/stocks/{symbol}/statements")
+def statements(symbol: Symbol):
+    return feeds.statements(symbol)
 
 
 @router.get("/stocks/{symbol}/fundamentals")
@@ -65,6 +68,19 @@ def screen(
     s.rollback()
     feed = feeds.constituents()
     data = feed["data"] or []
+    if not data:
+        # Preserve access to trained stocks during an index outage without
+        # claiming today's index membership.
+        data = [
+            dict(symbol=k, name=k, sector=None)
+            for k in sorted(forecast.registry)
+            if k != "POOLED"
+        ]
+        feed["source"] = "Local model inventory"
+    try:
+        days = feeds.calendar()
+    except ValueError:
+        days = []
     cache = {
         r.key: r
         for r in s.query(Market).filter(
@@ -78,16 +94,26 @@ def screen(
             continue
         rows = record.payload
         item.update(feeds.summary(rows))
+        item["source"] = rows[-1].get("source", record.source)
         item["fetched"] = record.fetched.replace(tzinfo=timezone.utc)
-        if (now() - item["fetched"]).total_seconds() > 86400 or not usable(rows):
+        if (
+            (now() - item["fetched"]).total_seconds() > 3600
+            or not usable(rows)
+            or not days
+            or rows[-1]["date"] != days[-1]
+        ):
             item["stale"] = True
             item["volatility"] = None
             continue
-        if "POOLED" in forecast.registry:
+        if symbol in forecast.registry or "POOLED" in forecast.registry:
             try:
-                result = forecast.infer(symbol, rows, True)
+                result = forecast.infer(
+                    symbol, rows, symbol not in forecast.registry, calendar=days
+                )
                 item.update(
                     forecast=result["returns"]["Ensemble"],
+                    model=result["model"],
+                    interval=result["interval"],
                     horizon=result["horizon"],
                     version=result["version"],
                 )

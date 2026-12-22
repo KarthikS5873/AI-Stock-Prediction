@@ -1,3 +1,4 @@
+import { cloud } from "./cloud";
 import axios from "axios";
 import { useState, useEffect, useId } from "react";
 import {
@@ -10,15 +11,19 @@ import {
 } from "recharts";
 import { ChartNoAxesCombined, RefreshCw } from "lucide-react";
 export const api = axios.create({ baseURL: "/api/v1", timeout: 55000 });
-api.interceptors.request.use((c) => {
-  if (sessionStorage.token)
-    c.headers.Authorization = "Bearer " + sessionStorage.token;
+api.interceptors.request.use(async (c) => {
+  const token = cloud
+    ? (await cloud.auth.getSession()).data.session?.access_token
+    : sessionStorage.token;
+  if (token) c.headers.Authorization = "Bearer " + token;
   return c;
 });
 api.interceptors.response.use(
   (r) => r.data,
   (e) => {
-    if (e.response?.status === 401 && sessionStorage.token) {
+    if (e.response?.status === 401 && cloud)
+      void cloud.auth.signOut({ scope: "local" });
+    if (!cloud && e.response?.status === 401 && sessionStorage.token) {
       sessionStorage.removeItem("token");
       location.replace("/");
     }
@@ -36,6 +41,11 @@ export function useData(path) {
   useEffect(() => {
     if (!path) return;
     let active = true;
+    const refresh = (event) => {
+      if (path === event.detail || path.startsWith(event.detail + "?"))
+        bump((n) => n + 1);
+    };
+    window.addEventListener("folio:refresh", refresh);
     set({ path });
     api
       .get(path)
@@ -43,6 +53,7 @@ export function useData(path) {
       .catch((e) => active && set({ path, error: e.message }));
     return () => {
       active = false;
+      window.removeEventListener("folio:refresh", refresh);
     };
   }, [path, tick]);
   return {
@@ -97,11 +108,19 @@ export function Card({ title, children, action }) {
     </section>
   );
 }
-export function Graph({ rows, field = "close", format = num }) {
+export function chartWindow(rows, range, rebase) {
+  const points = rows.slice(-range);
+  if (!rebase || !points.length) return points;
+  return points.map((row) => ({
+    ...row,
+    value: (1 + row.value) / (1 + points[0].value) - 1,
+  }));
+}
+export function Graph({ rows, field = "close", format = num, rebase = false }) {
   const id = useId().replaceAll(":", ""),
     [range, set] = useState(63);
   if (!rows?.length) return <p>No observations available.</p>;
-  const points = rows.slice(-range);
+  const points = chartWindow(rows, range, rebase);
   return (
     <>
       <div className="tabs">

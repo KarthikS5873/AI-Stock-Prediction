@@ -1,18 +1,15 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
-
-from auth import current
-from db import db, now, owned
-
-router = APIRouter(dependencies=[Depends(current)])
-from datetime import date
 from typing import Annotated, Literal
-
-from pydantic import BaseModel, Field
 
 import forecast
 import providers
-from auth import limit
-from db import Prediction
+from auth import current, limit
+from db import Market, Prediction, db, owned
+from fastapi import APIRouter, Depends, HTTPException, Query
+from providers import usable
+from pydantic import BaseModel, Field
+
+router = APIRouter(dependencies=[Depends(current)])
+
 
 Symbol = Annotated[str, Field(pattern="^[A-Z0-9&-]{1,25}$")]
 
@@ -23,26 +20,78 @@ class RequestBody(BaseModel):
     explain: Literal["Random Forest", "LightGBM", "XGBoost", "LSTM"] | None = None
 
 
-def usable(rows):
-    return rows and 0 <= (now().date() - date.fromisoformat(rows[-1]["date"])).days <= 5
+@router.get("/predictions/coverage")
+def coverage():
+    return {
+        "individual": sorted(k for k in forecast.registry if k != "POOLED"),
+        "pooled": sorted(
+            forecast.registry.get("POOLED", {}).get("meta", {}).get("eligible", [])
+        ),
+    }
 
 
-@router.post("/predictions", dependencies=[Depends(limit)])
-def predict(body: RequestBody, s=Depends(db), u=Depends(current)):
-    if ("POOLED" if body.pooled else body.symbol) not in forecast.registry:
+def benchmark():
+    try:
+        return providers.calendar()
+    except ValueError:
+        raise HTTPException(503, "Recent index sessions unavailable.")
+
+
+def run(body, days):
+    if (
+        body.symbol == "POOLED"
+        or ("POOLED" if body.pooled else body.symbol) not in forecast.registry
+    ):
         raise HTTPException(409, "No trained model loaded for this selection.")
     feed = providers.prices(body.symbol)
     if not usable(feed["data"]) or feed["status"] == "stale":
         raise HTTPException(503, "Recent price history unavailable.")
     try:
-        result = forecast.infer(body.symbol, feed["data"], body.pooled, body.explain)
+        return forecast.infer(
+            body.symbol, feed["data"], body.pooled, body.explain, days
+        )
     except KeyError:
         raise HTTPException(409, "Symbol or model unavailable in this bundle.")
     except ValueError:
-        raise HTTPException(422, "Insufficient observations or incompatible model.")
+        raise HTTPException(422, "Incomplete trading sessions or incompatible model.")
+
+
+@router.post("/predictions", dependencies=[Depends(limit)])
+def predict(body: RequestBody, s=Depends(db), u=Depends(current)):
+    result = run(body, benchmark())
     s.add(Prediction(investor_id=u.id, symbol=body.symbol, result=result))
     s.commit()
     return result
+
+
+class Batch(BaseModel):
+    symbols: list[Symbol] = Field(min_length=1, max_length=10)
+    pooled: bool = False
+
+
+@router.post("/predictions/batch", dependencies=[Depends(limit)])
+def compare(body: Batch, s=Depends(db), u=Depends(current)):
+    days = benchmark()
+    results, errors = [], {}
+    for symbol in dict.fromkeys(body.symbols):
+        try:
+            results.append(run(RequestBody(symbol=symbol, pooled=body.pooled), days))
+        except HTTPException as exc:
+            errors[symbol] = exc.detail
+    for result in results:
+        s.add(Prediction(investor_id=u.id, symbol=result["symbol"], result=result))
+    s.commit()
+    return dict(results=results, errors=errors)
+
+
+def realized(result, prices, calendar):
+    day = result["date"]
+    if day not in calendar:
+        return None
+    i = calendar.index(day) + result["horizon"]
+    if i >= len(calendar) or day not in prices or calendar[i] not in prices:
+        return None
+    return dict(date=calendar[i], value=prices[calendar[i]] / prices[day] - 1)
 
 
 @router.get("/predictions")
@@ -52,4 +101,20 @@ def history(
     s=Depends(db),
     u=Depends(current),
 ):
-    return owned(s, Prediction, u).offset(offset).limit(limit).all()
+    logs = owned(s, Prediction, u).offset(offset).limit(limit).all()
+    keys = {"price:" + r.symbol for r in logs} | {"price:^NSEI"}
+    observed = {
+        m.key: {r["date"]: r["adjusted"] for r in m.payload}
+        for m in s.query(Market).filter(Market.key.in_(keys))
+    }
+    days = sorted(observed.get("price:^NSEI", {}))
+    return [
+        dict(
+            id=r.id,
+            symbol=r.symbol,
+            created_at=r.created_at,
+            result=r.result,
+            actual=realized(r.result, observed.get("price:" + r.symbol, {}), days),
+        )
+        for r in logs
+    ]

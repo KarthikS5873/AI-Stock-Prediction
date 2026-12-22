@@ -490,3 +490,20 @@ summary {
     animation: none !important;
   }
 }
+
+.portfolio-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 16px;
+  align-items: end;
+  margin: 24px 0;
+}
+.portfolio-stats strong {
+  display: block;
+  font-size: 1.2rem;
+  overflow-wrap: anywhere;
+}
+.portfolio-stats .hero {
+  color: var(--blue);
+  font-size: 1.55rem;
+}
