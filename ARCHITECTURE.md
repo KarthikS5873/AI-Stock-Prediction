@@ -3,7 +3,7 @@
 1. React Router renders the dashboard, risk form, investor settings, picks, screener, stock research, fund analysis, portfolio, prediction history and monitoring. Recharts draws observed or explicitly reconstructed series. Vite proxies development requests. FastAPI can serve the built files.
 2. FastAPI validates requests and authenticated sessions, then dispatches to the six routers in backend/routers. The profile identifier comes from the session. Stock forecasts never receive questionnaire answers.
 3. forecast.py generates features, partitions observations, fits and evaluates models. FastAPI lifespan loads the newest compatible trusted bundle per name. Inference and explanations are on demand.
-4. db.py owns SQLAlchemy records and sessions. Local use defaults to SQLite. Hosted use targets PostgreSQL with Supabase Auth. Read DATABASE_SCHEMA.md before deployment.
+4. db.py owns SQLAlchemy records and sessions. The Windows launcher selects PostgreSQL with Supabase Auth. The explicit local launcher and isolated tests use SQLite. Read DATABASE_SCHEMA.md before deployment.
 5. providers.py validates and caches external feeds. Yahoo daily history uses a one-hour cache. NSE and company fundamentals use a day, AMFI and MFAPI use six hours and news uses 15 minutes. Failed requests retry once and can serve marked stale snapshots. A failure cooldown limits repeated requests. Forecasts reject failed refreshes and observations over five calendar days old. The dashboard never assumes a freshly downloaded price is real time.
 
 ## Personalization

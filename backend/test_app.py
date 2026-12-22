@@ -165,6 +165,8 @@ def test_pool(client, monkeypatch):
     )
     assert sum(meta["weights"].values()) == pytest.approx(1)
     assert "Individual RF" in meta["by_stock"]["A"]
+    assert meta["scale"] in (0.1, 0.25, 0.5, 1.0)
+    assert meta["mean_test_width"] == pytest.approx(2 * meta["radius"])
     forecast.load()
     monkeypatch.setattr(providers, "prices", mock_prices)
     a = register(client, "gamma@example.com")
@@ -178,6 +180,24 @@ def test_pool(client, monkeypatch):
     assert len(client.get("/api/v1/predictions", headers=a).json()) == 1
 
 
+def test_regularized_scale():
+    # Overlapping targets provide less independent evidence than one-day targets.
+    raw = np.array([0.02, -0.02, 0.01, -0.01] * 20)
+    targets = raw * 0.6
+    short = forecast.fit_scale(raw, targets, 1, 4)
+    long = forecast.fit_scale(raw, targets, 5, 4)
+    assert 0.1 < long < short < 0.6
+    assert 0 < forecast.fit_scale(raw, -targets, 5, 4) < 0.1
+    assert forecast.fit_scale(np.zeros_like(raw), targets, 5, 4) == 0.1
+
+
+def test_forecast_interval_uses_origin_volatility():
+    meta = {"volatility_floor": 0.01, "normalized_radius": 3.0}
+    assert forecast.interval_radius(meta, 0.005) == pytest.approx(0.03)
+    assert forecast.interval_radius(meta, 0.025) == pytest.approx(0.075)
+    assert forecast.interval_radius({"radius": 0.04}, 0.025) == 0.04
+
+
 def test_individual():
     pytest.importorskip("torch")
     rows = mock_prices("A")["data"]
@@ -187,10 +207,26 @@ def test_individual():
     assert len(r["returns"]) == 5 and r["ablation"]
     assert r["interval"][0] <= r["returns"]["Ensemble"] <= r["interval"][1]
     meta = forecast.registry["A"]["meta"]
+    from db import Model
+
+    forecast.load()
+    with Session() as session:
+        record = session.query(Model).filter_by(key=Path(meta["path"]).name).one()
+        assert "path" not in record.payload
     assert len(meta["folds"]) == 2
     for fold in meta["folds"]:
         assert fold["fit_end"] < fold["start"] < fold["end"] < meta["calibration"][0]
     assert meta["calibration"][1] < meta["test"][0]
+    vol = forecast.features(rows, 5).volatility_20.iloc[-1]
+    assert np.diff(r["interval"])[0] == pytest.approx(2 * forecast.interval_radius(meta, vol))
+    # Altering only the held-out prices cannot change any learned parameters.
+    changed = [
+        dict(row, adjusted=row["adjusted"] * 1.3)
+        if row["date"] >= meta["test"][0] else row for row in rows
+    ]
+    second = forecast.train("A", {"A": changed}, quick=True)
+    for field in ("scale", "normalized_radius", "volatility_floor", "choices", "weights"):
+        assert meta[field] == second[field]
 
 
 def test_trades_and_batch(client, monkeypatch):

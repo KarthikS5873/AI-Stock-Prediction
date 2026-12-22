@@ -692,7 +692,15 @@ export function Models() {
                 <small>
                   Test period {m.test.join(" to ")} · {m.metrics.Ensemble?.n}{" "}
                   targets · 90% range covered {pct(m.coverage)}
+                  {m.mean_test_width != null &&
+                    " · Mean range width " + pct(m.mean_test_width)}
                 </small>
+                {m.metrics.Ensemble?.rmse >= m.metrics["Zero return"]?.rmse && (
+                  <p>
+                    The ensemble did not beat a zero-return forecast on these
+                    test dates.
+                  </p>
+                )}
                 {m.folds && (
                   <details>
                     <summary>Walk-forward selection</summary>

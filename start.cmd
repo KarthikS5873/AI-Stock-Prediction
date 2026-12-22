@@ -1,4 +1,7 @@
 @echo off
+setlocal
+set "FOLIO_SUPABASE=1"
+if /i "%~1"=="--sqlite" set "FOLIO_SUPABASE=0"
 cd /d "%~dp0backend"
 if not exist "..\.venv\Scripts\python.exe" (
   echo Follow the installation steps in README.md first.

@@ -118,14 +118,19 @@ await assert.rejects(
 await db.exec("reset role");
 console.log("Two-owner checks passed on all eight investor tables");
 
-// Test the separate, undeployed draft only in this disposable local database.
-await db.exec(sql("drafts/realtime_and_storage.sql"));
+await db.exec(
+  sql("migrations/20261222101122_enable_portfolio_realtime_and_storage.sql"),
+);
 await db.exec(
   `insert into storage.objects select id::text||'/test.pdf','portfolio-documents' from auth.users;`,
 );
-assert.equal(
-  (await db.query("select count(*) as n from pg_publication_tables")).rows[0].n,
-  4,
+assert.deepEqual(
+  (
+    await db.query(
+      "select tablename from pg_publication_tables where pubname='supabase_realtime' and schemaname='public' order by tablename",
+    )
+  ).rows.map((r) => r.tablename),
+  ["portfolio_transactions", "portfolios", "prediction_logs", "risk_profiles"],
 );
 for (const user of people) {
   await db.exec("set role authenticated; set test.investor='" + user.id + "';");
@@ -142,7 +147,24 @@ for (const user of people) {
       user.id +
       "/face.jpg','investor-avatars')",
   );
+  assert.equal(
+    (
+      await db.query(
+        "delete from storage.objects where bucket_id='investor-avatars' returning name",
+      )
+    ).rows.length,
+    1,
+  );
+  assert.equal(
+    (
+      await db.query(
+        "delete from storage.objects where name <> $1 returning name",
+        [user.id + "/test.pdf"],
+      )
+    ).rows.length,
+    0,
+  );
   await db.exec("reset role");
 }
-console.log("Local Realtime and Storage draft checks passed");
+console.log("Realtime publication and private Storage policy checks passed");
 await db.close();

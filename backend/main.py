@@ -19,7 +19,7 @@ async def lifespan(app):
         Base.metadata.create_all(engine)
     forecast.load()
     stop = Event()
-    if os.environ.get("FOLIO_REFRESH") == "1" and engine.dialect.name == "sqlite":
+    if os.environ.get("FOLIO_REFRESH") == "1":
         from refresh import run
 
         Thread(target=run, args=(stop, True), daemon=True).start()

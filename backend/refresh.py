@@ -34,17 +34,22 @@ def run(stop, loop):
             guard.bind(("127.0.0.1", 47892))
             Base.metadata.create_all(engine)
         elif not conn.scalar(text("SELECT pg_try_advisory_lock(192735)")):
-            sys.exit("Already refreshing")
+            logging.info("Another market refresh worker holds the lock")
+            return
         conn.commit()
-        while not stop.is_set():
-            try:
-                refresh(stop)
-            except Exception:
-                if not loop:
-                    raise
-                logging.exception("Market refresh failed")
-            if not loop or stop.wait(600):
-                break
+        try:
+            while not stop.is_set():
+                try:
+                    refresh(stop)
+                except Exception:
+                    if not loop:
+                        raise
+                    logging.exception("Market refresh failed")
+                if not loop or stop.wait(600):
+                    break
+        finally:
+            if engine.dialect.name == "postgresql":
+                conn.execute(text("SELECT pg_advisory_unlock(192735)"))
 
 
 if __name__ == "__main__":

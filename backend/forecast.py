@@ -37,7 +37,7 @@ def features(rows, horizon):
     )
     p = df.adjusted
     for n in (1, 5, 20):
-        df[f"return_{n}"] = p.pct_change(n)
+        df[f"return_{n}"] = p.pct_change(n, fill_method=None)
     df["volatility_20"] = df.return_1.rolling(20).std()
     df["trend_20"] = p / p.rolling(20).mean() - 1
     df["range"] = (df.high - df.low) / df.close
@@ -173,7 +173,7 @@ def split(items):
     days = sorted({v[0] for v in items})
     if len(days) < 120:
         raise ValueError("Need at least 120 labelled dates")
-    a, b = days[int(len(days) * 0.65)], days[int(len(days) * 0.82)]
+    a, b = days[int(len(days) * 0.68)], days[int(len(days) * 0.82)]
     partitions = [
         [v for v in items if v[1] < a],
         [v for v in items if a <= v[0] and v[1] < b],
@@ -201,6 +201,26 @@ def walk_forward(items):
         if len(check) < 10 or len(fit) < 30:
             raise ValueError("Insufficient walk-forward history")
         yield fit, check
+
+
+def fit_scale(raw, targets, horizon, components):
+    """Shrink the bounded validation slope toward the original conservative blend.
+
+    The penalty counts overlapping horizons and the number of tuned components.
+    It is a regularization heuristic, not an estimate of independent sample size.
+    """
+    energy = float(raw @ raw)
+    if energy == 0:
+        return 0.1
+    slope = np.clip((raw @ targets) / energy, 0.0, 1.0)
+    penalty = horizon * components * float(np.mean(np.square(targets)))
+    return float((energy * slope + 0.1 * penalty) / (energy + penalty))
+
+
+def interval_radius(meta, volatility):
+    if "normalized_radius" not in meta:
+        return meta["radius"]  # Existing fixed-width bundles.
+    return meta["normalized_radius"] * np.maximum(volatility, meta["volatility_floor"])
 
 
 def train(name, data, horizon=5, membership=None, quick=False, calendar=None):
@@ -234,11 +254,11 @@ def train(name, data, horizon=5, membership=None, quick=False, calendar=None):
     if pooled and len(names) < 2:
         raise ValueError("Insufficient training constituents")
 
-    def unpack(part):
+    def unpack(part, encoding=names):
         _, _, symbols, x, y = zip(*part)
         symbols = np.array(symbols)
         x = np.stack(x)
-        return matrix(x, symbols, names), x, np.array(y), symbols
+        return matrix(x, symbols, encoding), x, np.array(y), symbols
 
     X, S, y, train_stocks = unpack(tr)
     V, VS, vy, _ = unpack(va)
@@ -255,7 +275,10 @@ def train(name, data, horizon=5, membership=None, quick=False, calendar=None):
     pred = {"Zero return": np.zeros_like(ty)}
     losses = {}
     params = {}
-    validation = [(unpack(fit), unpack(check)) for fit, check in folds]
+    validation = []
+    for fit, check in folds:
+        encoding = sorted({v[2] for v in fit})
+        validation.append((unpack(fit, encoding), unpack(check, encoding)))
     targets = np.concatenate([check[2] for _, check in validation])
     out_of_fold = {}
     calibration = {}
@@ -288,13 +311,28 @@ def train(name, data, horizon=5, membership=None, quick=False, calendar=None):
 
     # Tune shrinkage toward zero only on earlier, out-of-fold predictions.
     raw = blend(out_of_fold)
-    scale = min(
-        (0.1, 0.25, 0.5, 1.0), key=lambda f: mean_squared_error(targets, raw * f)
-    )
+    if pooled:
+        # Many same-day stocks share a market move. Keep the pooled grid search.
+        scale = min(
+            (0.1, 0.25, 0.5, 1.0), key=lambda f: mean_squared_error(targets, raw * f)
+        )
+    else:
+        scale = fit_scale(raw, targets, horizon, len(models))
     pred["Ensemble"] = blend(pred) * scale
     residuals = np.abs(vy - blend(calibration) * scale)
-    radius = float(np.quantile(residuals, 0.9, method="higher"))
-    coverage = float(np.mean(np.abs(ty - pred["Ensemble"]) <= radius))
+    vol = FEATURES.index("volatility_20")
+    if pooled:
+        interval = dict(radius=float(np.quantile(residuals, 0.9, method="higher")))
+    else:
+        floor = max(float(np.quantile(X[:, vol], 0.1)), 1e-8)
+        scores = residuals / np.maximum(V[:, vol], floor)
+        rank = min(len(scores), int(np.ceil(0.9 * (len(scores) + 1))))
+        interval = dict(
+            normalized_radius=float(np.partition(scores, rank - 1)[rank - 1]),
+            volatility_floor=floor,
+        )
+    radii = interval_radius(interval, T[:, vol])
+    coverage = float(np.mean(np.abs(ty - pred["Ensemble"]) <= radii))
     fold_metrics = []
     offset = 0
     for fit, check in folds:
@@ -347,7 +385,8 @@ def train(name, data, horizon=5, membership=None, quick=False, calendar=None):
         scale=scale,
         folds=fold_metrics,
         calibration=[min(v[0] for v in va), max(v[1] for v in va)],
-        radius=radius,
+        **interval,
+        mean_test_width=float(2 * np.mean(radii)),
         coverage=coverage,
         period=[min(v[0] for v in tr), max(v[1] for v in tr)],
         test=[min(v[0] for v in te), max(v[1] for v in te)],
@@ -374,6 +413,7 @@ def train(name, data, horizon=5, membership=None, quick=False, calendar=None):
 
 def load():
     registry.clear()
+    records = []
     for path in sorted(ROOT.glob("*.joblib"), reverse=True):
         if path.stem.rsplit("-", 1)[0] in registry:
             continue
@@ -386,20 +426,35 @@ def load():
                 torch.set_num_threads(2)
             if meta["features"][: len(FEATURES)] != FEATURES:
                 raise ValueError("feature schema mismatch")
-            with Session() as s:
-                if not s.query(Model).filter_by(key=path.name).first():
-                    s.add(
-                        Model(
-                            key=path.name,
-                            source="training",
-                            payload=meta,
-                            fetched=now(),
-                        )
-                    )
-                    s.commit()
+            records.append(
+                dict(
+                    key=path.name,
+                    source="training",
+                    payload={k: v for k, v in meta.items() if k != "path"},
+                    fetched=now(),
+                )
+            )
             registry[meta["name"]] = bundle
         except Exception:
             logging.exception("Cannot load %s", path.name)
+    if records:
+        with Session.begin() as s:
+            if s.get_bind().dialect.name == "postgresql":
+                from sqlalchemy.dialects.postgresql import insert
+            else:
+                from sqlalchemy.dialects.sqlite import insert
+
+            existing = {
+                key
+                for (key,) in s.query(Model.key).filter(
+                    Model.key.in_([r["key"] for r in records])
+                )
+            }
+            pending = [r for r in records if r["key"] not in existing]
+            if pending:
+                s.execute(
+                    insert(Model).values(pending).on_conflict_do_nothing(index_elements=["key"])
+                )
 
 
 def infer(symbol, rows, pooled=False, explain=None, calendar=None):
@@ -424,6 +479,7 @@ def infer(symbol, rows, pooled=False, explain=None, calendar=None):
     if not all(np.isfinite(v) for v in values.values()):
         raise ValueError("Non-finite prediction")
     center = values["Ensemble"]
+    radius = float(interval_radius(meta, frame.volatility_20.iloc[-1]))
     result = dict(
         symbol=symbol,
         date=frame.index[-1],
@@ -431,7 +487,7 @@ def infer(symbol, rows, pooled=False, explain=None, calendar=None):
         version=meta["version"],
         horizon=meta["horizon"],
         returns=values,
-        interval=[center - meta["radius"], center + meta["radius"]],
+        interval=[center - radius, center + radius],
         coverage=meta["coverage"],
     )
     scores = meta["by_stock"].get(symbol, {})

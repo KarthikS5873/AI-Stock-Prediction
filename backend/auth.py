@@ -107,13 +107,17 @@ def current(auth=Depends(bearer), s=Depends(db)):
             )
             u = s.get(Investor, data["id"])
             if not u:
-                u = Investor(
+                from sqlalchemy.dialects.postgresql import insert
+
+                # Concurrent first requests can arrive before profile creation commits.
+                create = insert(Investor).values(
                     id=data["id"],
                     email=data["email"],
                     name=data["email"].split("@")[0][:80],
                 )
-                s.add(u)
+                s.execute(create.on_conflict_do_nothing(index_elements=["id"]))
                 s.commit()
+                u = s.get(Investor, data["id"])
             return u
         login = (
             s.query(Login)

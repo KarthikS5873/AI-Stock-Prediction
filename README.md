@@ -4,7 +4,9 @@ Local investment research for Indian equities and mutual funds. Review price his
 
 ## Open the prepared Windows workspace
 
-Double-click **start.cmd** and open http://127.0.0.1:8000 after startup. Register locally with an email and a password of at least ten characters. SQLite mode sends no email. Complete the risk questionnaire.
+**start.cmd** runs FastAPI with Supabase Auth and PostgreSQL. Complete the [private configuration](supabase/README.md#configuration) first. Open http://127.0.0.1:8000 after startup. Register with an email and a password of at least ten characters, confirm your email and complete the risk questionnaire.
+
+Use **start-local.cmd** for the separate SQLite workspace. Existing local accounts stay there. SQLite mode sends no email.
 
 * **NIFTY 50** lets you compare up to ten tickers using individual or pooled ensembles. Start with TCS and INFY. Open a ticker for the component forecasts and explanations.
 * **Portfolio** tracks multiple portfolios. Set an opening holding or record a completed buy or sell. The basket forecast requires complete coverage on a common date and horizon.
@@ -14,7 +16,7 @@ The prepared workspace includes 50 individual bundles and one pooled bundle. Mar
 
 ## Supabase integration
 
-[Setup, migration review and validation](supabase/README.md). The default launcher preserves local SQLite. The hosted launcher needs the hosted schema and backend credentials first.
+[Setup, migration review and validation](supabase/README.md). The Windows launcher requires the backend database password in the ignored configuration file and stops if it is missing. Only the optional live verification script uses an Auth admin key.
 
 ## Fresh setup in PowerShell
 
@@ -31,12 +33,12 @@ Set-Location ../backend
 ../.venv/Scripts/python membership.py
 ../.venv/Scripts/python train.py POOLED --membership data/nifty-history.csv
 Set-Location ..
-.\start.cmd
+.\start-local.cmd
 ```
 
 For a smaller run use `train.py TCS INFY RELIANCE` and skip the two pooled steps. Re-run individual failures by symbol. Restart the API after training. The pinned membership dataset ends on 30 November 2026. Replace it with reviewed dated intervals to extend the pool. See [method](MODEL_DOCUMENTATION.md).
 
-The SQLite Windows launcher starts one background refresh thread. Other launch methods can use `../.venv/Scripts/python refresh.py --loop` from backend. Do not run two workers on the same database. The screener reads cached histories and may take a few minutes to populate.
+The fresh setup above runs locally. To connect to the hosted project, configure the frontend and backend, rebuild and run `.\start.cmd`. Both Windows launchers start a background refresh thread. Other launch methods can use `../.venv/Scripts/python refresh.py --loop` from backend with the same environment as the API. Run one worker per database. The screener reads cached histories and may take a few minutes to populate.
 
 ## Development and tests
 

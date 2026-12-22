@@ -12,9 +12,13 @@ For a null terminal Yahoo close the app can use an [NSE daily equity file](https
 
 Features include returns over 1, 5 and 20 sessions, volatility, trend, daily range, volume change, relative volume, normalized RSI, ATR, MACD and band position. Tree models use the final vector, and the LSTM uses ten vectors with training-only scaling. Explanations describe a component model. They do not establish causes.
 
-Two expanding folds start validation at 40% and 54% of labelled dates. Each model selects depth 3 or 6 (LSTM width 12 or 24) by combined validation MSE. Inverse-MSE weights blend the models. The same folds select a multiplier of 0.1, 0.25, 0.5 or 1 to shrink the blend toward zero. These selection scores are optimistic.
+Two expanding folds start validation at 40% and 54% of labelled dates. Each model selects depth 3 or 6 (LSTM width 12 or 24) by combined validation MSE. Inverse-MSE weights blend the models. Each validation fold learns stock indicators and scaling only from its own training rows. The folds inform model selection, so their scores are optimistic.
 
-Final fits use the first 68% of dates. The next 14% calibrate a symmetric range using the 90th percentile of absolute ensemble errors. Targets crossing boundaries are purged. The last 18% measure errors and empirical coverage against zero return. Overlapping horizons and shared market moves make targets dependent. Coverage can fall below 90%. Pooled ranges use pool-wide residuals, while comparison RMSE is ticker-specific.
+For an individual stock, fit a slope through the origin using the blended out-of-fold predictions and realized validation returns. Bound it to [0, 1] and shrink it toward the previous conservative multiplier of 0.1. The weight on the slope is the sum of squared predictions divided by that same sum plus a penalty. The penalty equals the horizon times the number of models times the mean squared validation return. This heuristic limits amplification of weak signals with overlapping targets. Pooled models retain the validation grid of 0.1, 0.25, 0.5 and 1.
+
+Final fits use the first 68% of dates. The next 14% calibrate a symmetric range. For individual models, divide absolute calibration errors by the 20-session volatility observed at each origin. Floor volatility at its training-only tenth percentile with a numerical minimum of 1e-8. Take the sorted score at one-based rank `min(n, ceil(0.9 * (n + 1)))` and multiply by floored volatility at prediction time. Pooled models use a fixed 90th percentile of absolute calibration errors. Previously trained fixed-width bundles remain readable.
+
+Targets crossing boundaries are purged. The last 18% measure errors and empirical coverage against zero return. Overlapping horizons and shared market moves make targets dependent. Coverage can fall below 90%. Pooled ranges use pool-wide residuals, while comparison RMSE is ticker-specific. The [release comparison](IMPLEMENTATION_STATUS.md) uses historical holdouts already inspected during development. A prospective evaluation on later sessions is still needed.
 
 ## Dated membership
 
