@@ -8,6 +8,7 @@ os.environ.update(
     MODEL_DIR=tmp.name,
     SUPABASE_URL="",
     FOLIO_REFRESH="0",
+    FOLIO_SUPABASE="0",
 )
 import forecast
 import numpy as np
@@ -308,3 +309,45 @@ def test_price_cache_does_not_regress(monkeypatch):
     providers.cached(Market, key, "fixture", 0, lambda: original)
     feed = providers.cached(Market, key, "fixture", 0, lambda: original[:-1])
     assert feed["status"] == "stale" and feed["data"] == original
+
+
+def test_hosted_token_verification(monkeypatch):
+    import auth
+    import jwt
+    import uuid
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from fastapi import HTTPException
+    from types import SimpleNamespace
+
+    private = ec.generate_private_key(ec.SECP256R1())
+    issuer = "https://project.supabase.co/auth/v1"
+    claims = dict(
+        iss=issuer,
+        aud="authenticated",
+        role="authenticated",
+        email="test@example.com",
+        sub=str(uuid.uuid4()),
+        exp=int(now().timestamp()) + 300,
+    )
+    monkeypatch.setattr(auth, "supabase", issuer[:-8])
+    keys = SimpleNamespace(
+        get_signing_key_from_jwt=lambda _: SimpleNamespace(key=private.public_key())
+    )
+
+    def verify(**overrides):
+        token = jwt.encode(
+            {**claims, **overrides}, private, algorithm="ES256", headers={"kid": "test"}
+        )
+        return auth.verified_user(token, keys)
+
+    assert verify()["id"] == claims["sub"]
+    for bad in [
+        dict(iss="https://other.invalid"),
+        dict(aud="other"),
+        dict(role="anon"),
+        dict(exp=1),
+        dict(sub="invalid"),
+    ]:
+        with pytest.raises(HTTPException) as failure:
+            verify(**bad)
+        assert failure.value.status_code == 401

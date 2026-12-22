@@ -3,10 +3,12 @@ import os
 import secrets
 import threading
 import time
+import uuid
 from collections import deque
 from datetime import timedelta
 
 import httpx
+import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -17,11 +19,41 @@ from db import Investor, Login, db, engine, now
 
 router = APIRouter(prefix="/auth")
 supabase = os.getenv("SUPABASE_URL", "").rstrip("/")
-key = os.getenv("SUPABASE_ANON_KEY")
+key = os.getenv("SUPABASE_PUBLISHABLE_KEY") or os.getenv("SUPABASE_ANON_KEY")
 if supabase and (not supabase.startswith("https://") or not key):
-    raise RuntimeError("Configure HTTPS Supabase URL and anon key")
+    raise RuntimeError("Configure HTTPS Supabase URL and publishable key")
 if engine.dialect.name != "sqlite" and not supabase:
     raise RuntimeError("PostgreSQL requires Supabase Auth")
+jwks_url = os.getenv("SUPABASE_JWKS_URL") if supabase else None
+if jwks_url and jwks_url != supabase + "/auth/v1/.well-known/jwks.json":
+    raise RuntimeError("JWKS must belong to the configured Supabase issuer")
+jwks = jwt.PyJWKClient(jwks_url, timeout=8) if jwks_url else None
+
+
+def verified_user(token, keys):
+    try:
+        signing_key = keys.get_signing_key_from_jwt(token)
+        claims = jwt.decode(
+            token,
+            signing_key.key,
+            algorithms=["ES256"],
+            issuer=supabase + "/auth/v1",
+            audience="authenticated",
+            options={"require": ["exp", "sub", "email", "role"]},
+        )
+        if (
+            claims["role"] != "authenticated"
+            or not claims["email"]
+            or claims.get("is_anonymous")
+        ):
+            raise ValueError("Expected a registered user")
+        return {"id": str(uuid.UUID(claims["sub"])), "email": claims["email"]}
+    except jwt.exceptions.PyJWKClientConnectionError:
+        raise HTTPException(503, "Signing keys temporarily unavailable") from None
+    except (jwt.PyJWTError, ValueError, TypeError):
+        raise HTTPException(401, "Invalid or expired Supabase session") from None
+
+
 hasher = PasswordHasher()
 bearer = HTTPBearer(auto_error=False)
 attempts = {}
@@ -68,7 +100,11 @@ def digest(token):
 def current(auth=Depends(bearer), s=Depends(db)):
     if auth:
         if supabase:
-            data = remote("user", token=auth.credentials)
+            data = (
+                verified_user(auth.credentials, jwks)
+                if jwks
+                else remote("user", token=auth.credentials)
+            )
             u = s.get(Investor, data["id"])
             if not u:
                 u = Investor(

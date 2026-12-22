@@ -1,3 +1,5 @@
+import { cloud } from "./cloud";
+import { PrivateFiles, CostSummary } from "./PrivateFiles";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api, useData, Load, Card, Form, Graph, Stamp, money, pct } from "./ui";
@@ -148,52 +150,55 @@ export function Portfolio({ compact = false }) {
     [selected, select] = useState("");
   const id = selected || books.data?.[0]?.id;
   return (
-    <Card
-      title={compact ? "Portfolio snapshot" : "My portfolios"}
-      action={compact ? <Link to="/portfolio">Manage →</Link> : null}
-    >
-      {!compact && (
-        <Form
-          label="Create portfolio"
-          submit={async (b, f) => {
-            const book = await api.post("/portfolios", b);
-            select(book.id);
-            books.retry();
-            f.reset();
-          }}
-        >
-          <label>
-            New portfolio name
-            <input name="name" required maxLength={60} />
-          </label>
-        </Form>
-      )}
-      <Load req={books}>
-        {(rows) =>
-          rows.length ? (
-            <>
-              {!compact && (
-                <select
-                  aria-label="Active portfolio"
-                  value={id}
-                  onChange={(e) => select(e.target.value)}
-                >
-                  {rows.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.name}
-                    </option>
-                  ))}
-                </select>
-              )}
-              {compact && <h3>{rows[0].name}</h3>}
-              <Holdings id={id} key={id} compact={compact} />
-            </>
-          ) : (
-            <p>Create a portfolio to track your holdings.</p>
-          )
-        }
-      </Load>
-    </Card>
+    <>
+      <Card
+        title={compact ? "Portfolio snapshot" : "My portfolios"}
+        action={compact ? <Link to="/portfolio">Manage →</Link> : null}
+      >
+        {!compact && (
+          <Form
+            label="Create portfolio"
+            submit={async (b, f) => {
+              const book = await api.post("/portfolios", b);
+              select(book.id);
+              books.retry();
+              f.reset();
+            }}
+          >
+            <label>
+              New portfolio name
+              <input name="name" required maxLength={60} />
+            </label>
+          </Form>
+        )}
+        <Load req={books}>
+          {(rows) =>
+            rows.length ? (
+              <>
+                {!compact && (
+                  <select
+                    aria-label="Active portfolio"
+                    value={id}
+                    onChange={(e) => select(e.target.value)}
+                  >
+                    {rows.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {compact && <h3>{rows[0].name}</h3>}
+                <Holdings id={id} key={id} compact={compact} />
+              </>
+            ) : (
+              <p>Create a portfolio to track your holdings.</p>
+            )
+          }
+        </Load>
+      </Card>
+      {cloud && !compact && <PrivateFiles />}
+    </>
   );
 }
 function Holdings({ id, compact }) {
@@ -286,6 +291,7 @@ function Holdings({ id, compact }) {
       <Load req={req}>
         {(d) => (
           <>
+            {cloud && !compact && <CostSummary id={id} />}
             {d.value != null ? (
               <>
                 <div className="portfolio-stats">

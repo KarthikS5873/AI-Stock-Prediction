@@ -1,8 +1,10 @@
 import os
 import uuid
+from pathlib import Path
 from datetime import datetime, timezone
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
+from sqlalchemy.engine import URL
 from sqlalchemy import (
     JSON,
     Column,
@@ -18,14 +20,40 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
-load_dotenv()
-url = os.getenv("DATABASE_URL", "sqlite:///folio.db")
+
+def database_url():
+    if os.getenv("FOLIO_SUPABASE") != "1":
+        load_dotenv()
+        return os.getenv("DATABASE_URL", "sqlite:///folio.db")
+    config = dotenv_values(Path(__file__).with_name(".env.supabase"), interpolate=False)
+    for name in ("SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY", "SUPABASE_JWKS_URL"):
+        if not config.get(name):
+            raise RuntimeError(f"Missing {name} in backend/.env.supabase")
+        os.environ[name] = config[name]
+    if not config.get("SUPABASE_DB_PASSWORD"):
+        raise RuntimeError("Set SUPABASE_DB_PASSWORD in backend/.env.supabase first")
+    return URL.create(
+        "postgresql+psycopg",
+        username=config["SUPABASE_DB_USER"],
+        password=config["SUPABASE_DB_PASSWORD"],
+        host=config["SUPABASE_DB_HOST"],
+        port=5432,
+        database="postgres",
+        query={
+            "sslmode": "verify-full",
+            "sslrootcert": "system",
+            "connect_timeout": "10",
+        },
+    )
+
+
+url = database_url()
 engine = create_engine(
     url,
     pool_pre_ping=True,
     **(
         {"connect_args": {"check_same_thread": False}}
-        if url.startswith("sqlite")
+        if isinstance(url, str) and url.startswith("sqlite")
         else {}
     ),
 )

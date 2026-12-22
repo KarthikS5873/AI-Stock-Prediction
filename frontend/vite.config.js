@@ -15,6 +15,8 @@ export default defineConfig({
       },
     },
   },
-  server: { proxy: { "/api": "http://127.0.0.1:8000" } },
+  server: {
+    proxy: { "/api": process.env.FOLIO_API_PROXY || "http://127.0.0.1:8000" },
+  },
   test: { include: ["src/**/*.test.jsx"] },
 });

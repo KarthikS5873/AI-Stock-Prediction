@@ -12,6 +12,10 @@ Double-click **start.cmd** and open http://127.0.0.1:8000 after startup. Registe
 
 The prepared workspace includes 50 individual bundles and one pooled bundle. Market cache and bundles are local only. Data refresh runs with the Windows launcher, training is manual. Use Ctrl+C to stop. Forecasts are experimental. See [results and limitations](IMPLEMENTATION_STATUS.md).
 
+## Supabase integration
+
+[Setup, migration review and validation](supabase/README.md). The default launcher preserves local SQLite. The hosted launcher needs the hosted schema and backend credentials first.
+
 ## Fresh setup in PowerShell
 
 Tested locally with Python 3.13 and Node 24. From the repository root run
@@ -36,6 +40,6 @@ The SQLite Windows launcher starts one background refresh thread. Other launch m
 
 ## Development and tests
 
-From backend run `../.venv/Scripts/python -m uvicorn main:app --reload` and `../.venv/Scripts/python -m pytest -q`. From frontend use `npm run dev` for hot reload, `npm test` for components and `npm run e2e` for the Windows Chrome workflow. Stop the normal API before browser tests so port 8000 is free. The default tests use isolated records and substitute provider data. To exercise real comparisons and buy records, set `$env:E2E_TRAINED="1"` before running `npm run e2e` with trained TCS and INFY bundles and network access. Other feeds remain intercepted.
+From backend run `../.venv/Scripts/python -m uvicorn main:app --reload` and `../.venv/Scripts/python -m pytest -q`. From frontend use `npm run dev` for hot reload, `npm test` for components and `npm run e2e` for the Windows Chrome workflow. Browser tests use isolated ports 5187 and 5188. The default tests use isolated records and substitute provider data. To exercise real comparisons and buy records, set `$env:E2E_TRAINED="1"` before running `npm run e2e` with trained TCS and INFY bundles and network access. Other feeds remain intercepted.
 
 Read [implementation status](IMPLEMENTATION_STATUS.md), [architecture](ARCHITECTURE.md), [API](API_DOCUMENTATION.md), [data model](DATABASE_SCHEMA.md), [models](MODEL_DOCUMENTATION.md) and [deployment](DEPLOYMENT.md).

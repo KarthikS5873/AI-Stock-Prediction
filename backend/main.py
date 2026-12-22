@@ -48,6 +48,7 @@ def health(s=Depends(db)):
     return {
         "database": engine.dialect.name,
         "auth": "Supabase" if auth.supabase else "local",
+        "supabase_url": auth.supabase or None,
         "models": len(forecast.registry),
     }
 
