@@ -97,11 +97,19 @@ export function Card({ title, children, action }) {
     </section>
   );
 }
-export function Graph({ rows, field = "close", format = num }) {
+export function chartWindow(rows, range, rebase) {
+  const points = rows.slice(-range);
+  if (!rebase || !points.length) return points;
+  return points.map((row) => ({
+    ...row,
+    value: (1 + row.value) / (1 + points[0].value) - 1,
+  }));
+}
+export function Graph({ rows, field = "close", format = num, rebase = false }) {
   const id = useId().replaceAll(":", ""),
     [range, set] = useState(63);
   if (!rows?.length) return <p>No observations available.</p>;
-  const points = rows.slice(-range);
+  const points = chartWindow(rows, range, rebase);
   return (
     <>
       <div className="tabs">

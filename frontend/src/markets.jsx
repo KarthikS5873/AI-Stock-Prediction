@@ -81,6 +81,143 @@ export function Home({ user }) {
     </>
   );
 }
+function CompareStocks() {
+  const inventory = useData("/predictions/coverage");
+  const [report, setReport] = useState();
+  const [mode, setMode] = useState("individual");
+  const [selected, select] = useState([]);
+  const available = inventory.data?.[mode] || [];
+  return (
+    <Card title="Compare forecasts">
+      <Load req={inventory}>
+        {(models) => (
+          <>
+            <div className="tabs">
+              {["individual", "pooled"].map((key) => (
+                <button
+                  key={key}
+                  aria-pressed={key === mode}
+                  disabled={!models[key].length}
+                  onClick={() => {
+                    setMode(key);
+                    select([]);
+                    setReport(null);
+                  }}
+                >
+                  {key === "individual" ? "Individual" : "Pooled"} ·{" "}
+                  {models[key].length}
+                </button>
+              ))}
+            </div>
+            {available.length ? (
+              <Form
+                label="Run comparison"
+                submit={async () => {
+                  if (!selected.length)
+                    throw new Error("Select at least one stock.");
+                  setReport(null);
+                  setReport(
+                    await api.post("/predictions/batch", {
+                      symbols: selected,
+                      pooled: mode === "pooled",
+                    }),
+                  );
+                }}
+              >
+                <label>
+                  Choose up to 10 stocks
+                  <select
+                    value=""
+                    onChange={(e) => {
+                      select([...selected, e.target.value]);
+                      setReport(null);
+                    }}
+                    disabled={selected.length >= 10}
+                  >
+                    <option value="" disabled>
+                      Add a ticker
+                    </option>
+                    {available
+                      .filter((s) => !selected.includes(s))
+                      .map((s) => (
+                        <option key={s}>{s}</option>
+                      ))}
+                  </select>
+                </label>
+                {selected.map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    aria-label={"Remove " + s}
+                    onClick={() => {
+                      select(selected.filter((v) => v !== s));
+                      setReport(null);
+                    }}
+                  >
+                    {s} ×
+                  </button>
+                ))}
+              </Form>
+            ) : (
+              <p>
+                No individual models loaded. Train stocks and restart the API,
+                or select a loaded pool.
+              </p>
+            )}
+          </>
+        )}
+      </Load>
+      {report && (
+        <>
+          {report.results.length > 0 && (
+            <div className="scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Stock</th>
+                    <th>As of</th>
+                    <th>Sessions</th>
+                    <th>Ensemble</th>
+                    <th>Target 90% range</th>
+                    <th>Bundle coverage</th>
+                    <th>Test RMSE</th>
+                    <th>Zero RMSE</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {report.results.map((r) => (
+                    <tr key={r.symbol}>
+                      <td>
+                        <Link to={"/stocks/" + r.symbol}>{r.symbol}</Link>
+                      </td>
+                      <td>{r.date}</td>
+                      <td>{r.horizon}</td>
+                      <td>{pct(r.returns.Ensemble)}</td>
+                      <td>{r.interval.map(pct).join(" to ")}</td>
+                      <td>{pct(r.coverage)}</td>
+                      <td>{pct(r.test_rmse.Ensemble)}</td>
+                      <td>{pct(r.test_rmse["Zero return"])}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {Object.entries(report.errors).map(([s, e]) => (
+            <p key={s} role="alert">
+              {s} · {e}
+            </p>
+          ))}
+          <small>
+            Adjusted returns. Ranges use historical calibration errors. Lower
+            RMSE means smaller test errors. Forecasts are saved in Predictions.
+          </small>
+        </>
+      )}
+    </Card>
+  );
+}
+
 export function Stocks({ picks = false, compact = false }) {
   const [q, set] = useState(""),
     [sort, order] = useState("fit"),
@@ -90,171 +227,185 @@ export function Stocks({ picks = false, compact = false }) {
     saved = useData("/watchlist"),
     nav = useNavigate();
   return (
-    <Card
-      title={picks ? "Top picks" : "Index constituents"}
-      action={<button onClick={req.retry}>Refresh</button>}
-    >
-      {!compact && (
-        <>
-          <Form
-            label="Research stock"
-            submit={({ symbol }) =>
-              nav("/stocks/" + encodeURIComponent(symbol.trim().toUpperCase()))
-            }
-          >
-            <label>
-              NSE ticker
-              <input
-                name="symbol"
-                required
-                pattern="[A-Za-z0-9&\\-]{1,25}"
-                placeholder="Search by ticker"
-              />
-            </label>
-          </Form>
-          <div className="controls">
-            <input
-              aria-label="Filter index"
-              placeholder="Filter companies"
-              value={q}
-              onChange={(e) => set(e.target.value)}
-            />
-            <select
-              aria-label="Sort by"
-              onChange={(e) => order(e.target.value)}
+    <>
+      {!picks && !compact && <CompareStocks />}
+      <Card
+        title={picks ? "Top picks" : "Index constituents"}
+        action={<button onClick={req.retry}>Refresh</button>}
+      >
+        {!compact && (
+          <>
+            <Form
+              label="Research stock"
+              submit={({ symbol }) =>
+                nav(
+                  "/stocks/" + encodeURIComponent(symbol.trim().toUpperCase()),
+                )
+              }
             >
-              <option value="fit">Profile fit</option>
-              <option value="symbol">Symbol</option>
-              <option value="change">Daily change ↓</option>
-              <option value="volatility">Volatility ↓</option>
-            </select>
-            <label>
+              <label>
+                NSE ticker
+                <input
+                  name="symbol"
+                  required
+                  pattern="[A-Za-z0-9&\\-]{1,25}"
+                  placeholder="Search by ticker"
+                />
+              </label>
+            </Form>
+            <div className="controls">
               <input
-                type="checkbox"
-                checked={positive}
-                onChange={() => filter(!positive)}
-              />{" "}
-              Positive forecasts
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={only}
-                onChange={() => watch(!only)}
-              />{" "}
-              Watchlist
-            </label>
-          </div>
-        </>
-      )}
-      <p>
-        Profile fit ranks stocks by proximity to your risk band in the available
-        60-session volatility range.
-      </p>
-      <Load req={req}>
-        {(f) => {
-          let rows = f.data.filter(
-            (r) =>
-              (!picks || r.distance != null) &&
-              (!positive || r.forecast > 0) &&
-              (!only || saved.data?.includes(r.symbol)) &&
-              (r.name + r.symbol).toLowerCase().includes(q.toLowerCase()),
-          );
-          if (sort !== "fit")
-            rows.sort((a, b) =>
-              sort === "symbol"
-                ? a.symbol.localeCompare(b.symbol)
-                : (b[sort] ?? -Infinity) - (a[sort] ?? -Infinity),
+                aria-label="Filter index"
+                placeholder="Filter companies"
+                value={q}
+                onChange={(e) => set(e.target.value)}
+              />
+              <select
+                aria-label="Sort by"
+                onChange={(e) => order(e.target.value)}
+              >
+                <option value="fit">Profile fit</option>
+                <option value="symbol">Symbol</option>
+                <option value="change">Daily change ↓</option>
+                <option value="volatility">Volatility ↓</option>
+              </select>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={positive}
+                  onChange={() => filter(!positive)}
+                />{" "}
+                Positive forecasts
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={only}
+                  onChange={() => watch(!only)}
+                />{" "}
+                Watchlist
+              </label>
+            </div>
+          </>
+        )}
+        <p>
+          Profile fit ranks stocks by proximity to your risk band in the
+          available 60-session volatility range.
+        </p>
+        <Load req={req}>
+          {(f) => {
+            let rows = f.data.filter(
+              (r) =>
+                (!picks || r.distance != null) &&
+                (!positive || r.forecast > 0) &&
+                (!only || saved.data?.includes(r.symbol)) &&
+                (r.name + r.symbol).toLowerCase().includes(q.toLowerCase()),
             );
-          return (
-            <>
-              {f.status === "unavailable" && (
-                <p role="status">
-                  NSE constituent list unavailable. You can still research
-                  individual tickers.
-                </p>
-              )}
-              {rows.length ? (
-                <div className="scroll">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Stock</th>
-                        <th>Close</th>
-                        <th>Day</th>
-                        <th>Volatility</th>
-                        {!compact && (
-                          <>
-                            <th>Forecast</th>
-                            <th>Save</th>
-                          </>
-                        )}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {rows.slice(0, compact ? 4 : picks ? 10 : 50).map((r) => (
-                        <tr key={r.symbol}>
-                          <td>
-                            <Link to={"/stocks/" + r.symbol}>{r.symbol}</Link>
-                            <small>{r.name}</small>
-                          </td>
-                          <td>
-                            {money(r.price)}
-                            <small>
-                              {r.date} {r.stale ? "stale" : ""}
-                            </small>
-                          </td>
-                          <td>{pct(r.change)}</td>
-                          <td>{pct(r.volatility)}</td>
+            if (sort !== "fit")
+              rows.sort((a, b) =>
+                sort === "symbol"
+                  ? a.symbol.localeCompare(b.symbol)
+                  : (b[sort] ?? -Infinity) - (a[sort] ?? -Infinity),
+              );
+            return (
+              <>
+                {f.status === "unavailable" && (
+                  <p role="status">
+                    NSE list unavailable. Showing locally trained tickers only.
+                  </p>
+                )}
+                {rows.length ? (
+                  <div className="scroll">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Stock</th>
+                          <th>Close</th>
+                          <th>Day</th>
+                          <th>Volatility</th>
                           {!compact && (
                             <>
-                              <td>
-                                {pct(r.forecast)}
-                                {r.horizon && (
-                                  <small>
-                                    {r.horizon} sessions · {r.version}
-                                  </small>
-                                )}
-                              </td>
-                              <td>
-                                <button
-                                  aria-label={"Watch " + r.symbol}
-                                  aria-pressed={
-                                    saved.data?.includes(r.symbol) || false
-                                  }
-                                  onClick={async () => {
-                                    try {
-                                      await api.post("/watchlist/" + r.symbol);
-                                      saved.retry();
-                                    } catch (e) {
-                                      alert(e.message);
-                                    }
-                                  }}
-                                >
-                                  <Star size={16} />
-                                </button>
-                              </td>
+                              <th>Forecast</th>
+                              <th>Save</th>
                             </>
                           )}
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <p>
-                  {picks
-                    ? "No eligible matches. At least two fresh stock histories are needed."
-                    : "No matching constituents."}
-                </p>
-              )}
-              <Stamp feed={f} />
-            </>
-          );
-        }}
-      </Load>
-      {compact && <Link to="/picks">Explore picks →</Link>}
-    </Card>
+                      </thead>
+                      <tbody>
+                        {rows
+                          .slice(0, compact ? 4 : picks ? 10 : 50)
+                          .map((r) => (
+                            <tr key={r.symbol}>
+                              <td>
+                                <Link to={"/stocks/" + r.symbol}>
+                                  {r.symbol}
+                                </Link>
+                                <small>{r.name}</small>
+                              </td>
+                              <td>
+                                {money(r.price)}
+                                <small>
+                                  {r.date} {r.stale ? "stale" : ""}{" "}
+                                  {r.source === "NSE bhavcopy" && "· NSE"}
+                                </small>
+                              </td>
+                              <td>{pct(r.change)}</td>
+                              <td>{pct(r.volatility)}</td>
+                              {!compact && (
+                                <>
+                                  <td>
+                                    {pct(r.forecast)}
+                                    {r.horizon && (
+                                      <small>
+                                        {r.horizon} sessions ·{" "}
+                                        {r.model === "POOLED"
+                                          ? "Pooled"
+                                          : "Individual"}
+                                      </small>
+                                    )}
+                                  </td>
+                                  <td>
+                                    <button
+                                      aria-label={"Watch " + r.symbol}
+                                      aria-pressed={
+                                        saved.data?.includes(r.symbol) || false
+                                      }
+                                      onClick={async () => {
+                                        try {
+                                          await api.post(
+                                            "/watchlist/" + r.symbol,
+                                          );
+                                          saved.retry();
+                                        } catch (e) {
+                                          alert(e.message);
+                                        }
+                                      }}
+                                    >
+                                      <Star size={16} />
+                                    </button>
+                                  </td>
+                                </>
+                              )}
+                            </tr>
+                          ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p>
+                    {picks
+                      ? "No eligible matches. At least two fresh stock histories are needed."
+                      : "No matching constituents."}
+                  </p>
+                )}
+                <Stamp feed={f} />
+              </>
+            );
+          }}
+        </Load>
+        {compact && <Link to="/picks">Explore picks →</Link>}
+      </Card>
+    </>
   );
 }
 function Contributions({ title, values }) {
@@ -294,7 +445,14 @@ function Result({ r }) {
           {k} <b>{pct(v)}</b>
         </p>
       ))}
-      {r.test_rmse && (
+      {r.interval && (
+        <small>
+          Ensemble range · {r.interval.map(pct).join(" to ")}. Target coverage
+          90%, observed test coverage {pct(r.coverage)} across this model
+          bundle.
+        </small>
+      )}
+      {r.test_rmse?.["Zero return"] != null && (
         <small>
           Test RMSE · Zero return {pct(r.test_rmse["Zero return"])}.{" "}
           {Object.keys(r.returns)
@@ -329,8 +487,11 @@ export function Stock() {
   return <Research key={symbol} symbol={symbol} />;
 }
 function Research({ symbol }) {
+  const inventory = useData("/predictions/coverage");
   const feed = useData("/stocks/" + symbol),
-    info = useData("/stocks/" + symbol + "/fundamentals");
+    statements = useData("/stocks/" + symbol + "/statements");
+  const [ratios, fetchRatios] = useState(false);
+  const info = useData(ratios ? "/stocks/" + symbol + "/fundamentals" : null);
   const [result, set] = useState(),
     [pooled, pool] = useState(false);
   return (
@@ -351,22 +512,54 @@ function Research({ symbol }) {
           )}
         </Feed>
         <Card title="Fundamentals">
-          <Load req={info}>
+          <Load req={statements}>
             {(f) => (
               <>
-                {Object.entries(f.data || {}).map(([k, v]) => (
-                  <p key={k}>
-                    {k} · {num(v)}
-                  </p>
+                {f.data?.map((r) => (
+                  <div key={r.label} className="row">
+                    <div>
+                      {r.label}
+                      <small>Year ended {r.date}</small>
+                    </div>
+                    <b>
+                      {r.currency} {num(r.value)}
+                    </b>
+                  </div>
                 ))}
                 <Stamp feed={f} />
               </>
             )}
           </Load>
+          {!ratios ? (
+            <button onClick={() => fetchRatios(true)}>
+              Load valuation ratios
+            </button>
+          ) : (
+            <Load req={info}>
+              {(f) => (
+                <>
+                  {Object.entries(f.data || {}).map(([k, v]) => (
+                    <p key={k}>
+                      {k} · {num(v)}
+                    </p>
+                  ))}
+                  <Stamp feed={f} />
+                </>
+              )}
+            </Load>
+          )}
         </Card>
         <News symbol={symbol} />
       </div>
       <Card title="Forecast adjusted return">
+        {inventory.data && (
+          <p>
+            Available for {symbol} ·{" "}
+            {["individual", "pooled"]
+              .filter((k) => inventory.data[k].includes(symbol))
+              .join(", ") || "No trained models"}
+          </p>
+        )}
         <Form
           label="Run prediction"
           submit={async (b) => {
@@ -383,6 +576,9 @@ function Research({ symbol }) {
           <label>
             <input
               type="checkbox"
+              disabled={
+                inventory.data && !inventory.data.pooled.includes(symbol)
+              }
               checked={pooled}
               onChange={() => {
                 pool(!pooled);
@@ -429,6 +625,14 @@ export function HistoryPage({ compact = false }) {
                     {x.symbol} · {new Date(x.created_at).toLocaleString()}
                   </summary>
                   <Result r={x.result} />
+                  <p>
+                    {x.actual
+                      ? "Observed return to " +
+                        x.actual.date +
+                        " · " +
+                        pct(x.actual.value)
+                      : "Outcome pending or unavailable in cached history"}
+                  </p>
                 </details>
               ))
             ) : (
@@ -485,7 +689,25 @@ export function Models() {
                 <h3>
                   {m.name} · {m.horizon} sessions · v{m.version}
                 </h3>
-                <small>Test period {m.test.join(" to ")}</small>
+                <small>
+                  Test period {m.test.join(" to ")} · {m.metrics.Ensemble?.n}{" "}
+                  targets · 90% range covered {pct(m.coverage)}
+                </small>
+                {m.folds && (
+                  <details>
+                    <summary>Walk-forward selection</summary>
+                    {m.folds.map((f) => (
+                      <p key={f.start}>
+                        {f.start} – {f.end} · Ensemble RMSE {pct(f.ensemble)} ·
+                        Zero {pct(f.baseline)}
+                      </p>
+                    ))}
+                    <small>
+                      These windows informed model selection. Range calibration
+                      used {m.calibration.join(" to ")}.
+                    </small>
+                  </details>
+                )}
                 <div className="scroll">
                   <table>
                     <thead>

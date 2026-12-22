@@ -4,13 +4,17 @@ Local investment research for Indian equities and mutual funds. Review price his
 
 ## Open the prepared Windows workspace
 
-Double-click **start.cmd**. After startup, open http://127.0.0.1:8000 and create a local account using a password of at least ten characters. No email delivery is involved in SQLite mode. Complete the five questions, open NIFTY 50, enter TCS under NSE ticker and choose Research stock. Select a model and run a prediction. Use Ctrl+C in the server window to stop it.
+Double-click **start.cmd** and open http://127.0.0.1:8000 after startup. Register locally with an email and a password of at least ten characters. SQLite mode sends no email. Complete the risk questionnaire.
 
-This workspace has a local TCS model bundle. A fresh checkout excludes the bundle, private database and downloaded records. Rebuild them locally using the steps below. Model outputs are educational. The tested individual models did not beat the zero-return baseline on RMSE.
+* **NIFTY 50** lets you compare up to ten tickers using individual or pooled ensembles. Start with TCS and INFY. Open a ticker for the component forecasts and explanations.
+* **Portfolio** tracks multiple portfolios. Set an opening holding or record a completed buy or sell. The basket forecast requires complete coverage on a common date and horizon.
+* **Predictions** shows saved runs and observed outcomes once the horizon passes and caches refresh. **Model health** shows walk-forward selection and held-out errors. Lower RMSE is better.
+
+The prepared workspace includes 50 individual bundles and one pooled bundle. Market cache and bundles are local only. Data refresh runs with the Windows launcher, training is manual. Use Ctrl+C to stop. Forecasts are experimental. See [results and limitations](IMPLEMENTATION_STATUS.md).
 
 ## Fresh setup in PowerShell
 
-Use Python 3.11 and Node 20.20 or 22. From the repository root run
+Tested locally with Python 3.13 and Node 24. From the repository root run
 
 ```powershell
 python -m venv .venv
@@ -19,15 +23,19 @@ Set-Location frontend
 npm ci
 npm run build
 Set-Location ../backend
-../.venv/Scripts/python train.py TCS --horizon 5
+../.venv/Scripts/python train.py NIFTY50 --horizon 5
+../.venv/Scripts/python membership.py
+../.venv/Scripts/python train.py POOLED --membership data/nifty-history.csv
 Set-Location ..
 .\start.cmd
 ```
 
-Use backend/requirements.txt alone for a smaller API installation without training or full model support. Run the commands from the indicated directories. In a separate shell under backend, run `../.venv/Scripts/python refresh.py --loop` to cache constituents, prices, index, news and daily NAVs. Without the refresh process, the screener uses stock histories already cached through stock research. The index list depends on NSE availability.
+For a smaller run use `train.py TCS INFY RELIANCE` and skip the two pooled steps. Re-run individual failures by symbol. Restart the API after training. The pinned membership dataset ends on 30 November 2026. Replace it with reviewed dated intervals to extend the pool. See [method](MODEL_DOCUMENTATION.md).
+
+The SQLite Windows launcher starts one background refresh thread. Other launch methods can use `../.venv/Scripts/python refresh.py --loop` from backend. Do not run two workers on the same database. The screener reads cached histories and may take a few minutes to populate.
 
 ## Development and tests
 
-From backend run `../.venv/Scripts/python -m uvicorn main:app --reload` and `../.venv/Scripts/python -m pytest -q`. From frontend use `npm run dev` for hot reload, `npm test` for components and `npm run e2e` for the Windows Chrome workflow. Stop the normal API before browser tests so port 8000 is free. The tests use isolated records and substitute provider data.
+From backend run `../.venv/Scripts/python -m uvicorn main:app --reload` and `../.venv/Scripts/python -m pytest -q`. From frontend use `npm run dev` for hot reload, `npm test` for components and `npm run e2e` for the Windows Chrome workflow. Stop the normal API before browser tests so port 8000 is free. The default tests use isolated records and substitute provider data. To exercise real comparisons and buy records, set `$env:E2E_TRAINED="1"` before running `npm run e2e` with trained TCS and INFY bundles and network access. Other feeds remain intercepted.
 
 Read [implementation status](IMPLEMENTATION_STATUS.md), [architecture](ARCHITECTURE.md), [API](API_DOCUMENTATION.md), [data model](DATABASE_SCHEMA.md), [models](MODEL_DOCUMENTATION.md) and [deployment](DEPLOYMENT.md).

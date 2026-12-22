@@ -1,6 +1,6 @@
 import { test, expect } from "vitest";
 import { renderToStaticMarkup as render } from "react-dom/server";
-import { Stamp, Graph, money, pct, Load } from "./ui";
+import { chartWindow, Stamp, Graph, money, pct, Load } from "./ui";
 test("absent values remain missing", () => {
   expect(money(null)).toBe("—");
   expect(pct(0)).toBe("0%");
@@ -11,4 +11,12 @@ test("status and failure states", () => {
     render(<Stamp feed={{ source: "AMFI", status: "stale" }} />),
   ).toContain("stale");
   expect(render(<Load req={{ error: "Offline" }} />)).toContain("Retry");
+});
+
+test("portfolio returns begin at the selected window", () => {
+  const rows = [{ value: 0 }, { value: -0.2 }, { value: 0.2 }];
+  const points = chartWindow(rows, 2, true);
+  expect(points[0].value).toBe(0);
+  expect(points[1].value).toBeCloseTo(0.5);
+  expect(rows[1].value).toBe(-0.2);
 });

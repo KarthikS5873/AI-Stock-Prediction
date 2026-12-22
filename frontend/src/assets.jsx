@@ -199,23 +199,49 @@ export function Portfolio({ compact = false }) {
 function Holdings({ id, compact }) {
   const url = "/portfolios/" + id,
     req = useData(url),
-    [edit, set] = useState(null);
+    [edit, set] = useState(null),
+    [mode, change] = useState("set");
   return (
     <>
       {!compact && (
         <Form
-          key={edit?.symbol}
-          label={edit ? "Update holding" : "Save holding"}
+          key={mode + edit?.symbol}
+          label={
+            mode !== "set"
+              ? "Record " + mode
+              : edit
+                ? "Update holding"
+                : "Save holding"
+          }
           submit={async ({ symbol, quantity, cost }, f) => {
-            await api.put(url + "/" + symbol.toUpperCase(), {
-              quantity: +quantity,
-              cost: +cost,
-            });
+            const body = { quantity: +quantity, cost: +cost };
+            if (mode === "set")
+              await api.put(url + "/" + symbol.toUpperCase(), body);
+            else
+              await api.post(url + "/trades/" + symbol.toUpperCase(), {
+                ...body,
+                side: mode,
+              });
+            change("set");
             set(null);
             f.reset();
             req.retry();
           }}
         >
+          <label>
+            Entry type
+            <select
+              value={mode}
+              onChange={(e) => {
+                change(e.target.value);
+                set(null);
+              }}
+            >
+              <option value="set">Set holding</option>
+              <option value="buy">Record buy</option>
+              <option value="sell">Record sell</option>
+            </select>
+          </label>
           <label>
             NSE symbol
             <input
@@ -238,7 +264,9 @@ function Holdings({ id, compact }) {
             />
           </label>
           <label>
-            Average cost per share (₹)
+            {mode === "set"
+              ? "Average cost per share (₹)"
+              : "Trade price per share (₹)"}
             <input
               name="cost"
               type="number"
@@ -260,7 +288,35 @@ function Holdings({ id, compact }) {
           <>
             {d.value != null ? (
               <>
-                <strong className="hero">{money(d.value)}</strong>
+                <div className="portfolio-stats">
+                  <div>
+                    <small>Current value</small>
+                    <strong className="hero">{money(d.value)}</strong>
+                  </div>
+                  <div>
+                    <small>Cost basis</small>
+                    <strong>{money(d.basis)}</strong>
+                  </div>
+                  <div>
+                    <small>Unrealized P&amp;L</small>
+                    <strong>{money(d.value - d.basis)}</strong>
+                  </div>
+                  <div>
+                    <small>
+                      {d.horizon
+                        ? d.horizon + "-session forecast"
+                        : "Forecast coverage"}
+                    </small>
+                    <strong>{pct(d.forecast ?? d.covered_weight)}</strong>
+                  </div>
+                </div>
+                {!compact && (
+                  <p>
+                    {d.forecast != null
+                      ? "Value-weighted ensemble return for current holdings. Forecasts are experimental."
+                      : "Portfolio forecast requires fresh forecasts for every holding over the same horizon."}
+                  </p>
+                )}
                 <p>
                   Price gain vs entered cost {pct(d.gain)} · Volatility{" "}
                   {pct(d.volatility)}
@@ -271,10 +327,11 @@ function Holdings({ id, compact }) {
                     among these holdings.
                   </p>
                 )}
-                <Graph rows={d.history} field="value" format={pct} />
+                <Graph rows={d.history} field="value" format={pct} rebase />
                 <small>
-                  Backcast of current holdings with adjusted prices, including
-                  splits and dividends. Actual cash flows excluded.
+                  Change from the start of the selected range. Backcast of
+                  current holdings with adjusted prices, including splits and
+                  dividends. Actual cash flows excluded.
                 </small>
               </>
             ) : (
@@ -290,12 +347,26 @@ function Holdings({ id, compact }) {
                   <Link to={"/stocks/" + h.symbol}>{h.symbol}</Link> ·{" "}
                   {h.quantity} × {money(h.cost)}
                   <small>
-                    {money(h.value)} · {pct(h.weight)} · {h.date} {h.status}
+                    {money(h.value)} · {pct(h.weight)} · {h.date} {h.status} ·{" "}
+                    {h.source}
+                  </small>
+                  <small>
+                    Unrealized {money(h.profit)} ·{" "}
+                    {h.forecast != null
+                      ? h.horizon + "-session forecast " + pct(h.forecast)
+                      : "Forecast unavailable"}
                   </small>
                 </div>
                 {!compact && (
                   <div>
-                    <button onClick={() => set(h)}>Edit</button>
+                    <button
+                      onClick={() => {
+                        change("set");
+                        set(h);
+                      }}
+                    >
+                      Edit
+                    </button>
                     <button
                       onClick={async () => {
                         if (confirm("Remove " + h.symbol + "?"))
@@ -317,6 +388,10 @@ function Holdings({ id, compact }) {
             {!compact && (
               <details>
                 <summary>Holding change history</summary>
+                <p>
+                  Buys use weighted average cost. Sales reduce shares at
+                  unchanged average cost. Records only, no orders placed.
+                </p>
                 {d.transactions.map((t) => (
                   <p key={t.id}>
                     {t.created_at.slice(0, 10)} · {t.action} {t.symbol} ·{" "}

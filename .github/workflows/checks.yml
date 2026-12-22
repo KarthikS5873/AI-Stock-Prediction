@@ -1,0 +1,81 @@
+name: Folio checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  application:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: python -m venv .venv
+      - run: .venv/Scripts/python -m pip install -r backend/ml.txt pytest
+      - run: ../.venv/Scripts/python -m pytest -q
+        working-directory: backend
+      - run: npm ci
+        working-directory: frontend
+      - run: npm test
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend
+      - run: npm run e2e
+        working-directory: frontend
+
+  migration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci_only
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg://postgres:ci_only@localhost/postgres
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: ci_only
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: docker compose config --quiet
+      - run: python -m pip install -r backend/requirements.txt
+      - name: Prepare isolated Supabase role stubs
+        run: |
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          create role authenticated;
+          create role anon;
+          create schema auth;
+          create table auth.users (id uuid primary key);
+          create function auth.uid() returns uuid language sql stable as
+            $$ select current_setting('test.investor')::uuid $$;
+          grant usage on schema auth to authenticated;
+          SQL
+      - run: python -m alembic upgrade head
+        working-directory: backend
+      - name: Verify portfolio row visibility for two owners
+        run: |
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          insert into auth.users values (gen_random_uuid()), (gen_random_uuid());
+          insert into investor_profiles (id, created_at,email,name)
+            select id, now(), id::text || '@example.com', 'CI' from auth.users;
+          insert into portfolios (id, created_at,investor_id,name)
+            select gen_random_uuid(), now(), id, 'CI' from auth.users;
+          insert into portfolio_holdings (id, created_at,portfolio_id,symbol,quantity,cost)
+            select gen_random_uuid(), now(), id, 'TEST', 1, 1 from portfolios;
+          select min(id::text) as first, max(id::text) as second from auth.users \gset
+          set role authenticated;
+          set test.investor = :'first';
+          select 1 / (count(*) = 1 and bool_and(p.investor_id = auth.uid()))::int
+            from portfolio_holdings h left join portfolios p on h.portfolio_id = p.id;
+          set test.investor = :'second';
+          select 1 / (count(*) = 1 and bool_and(p.investor_id = auth.uid()))::int
+            from portfolio_holdings h left join portfolios p on h.portfolio_id = p.id;
+          SQL
