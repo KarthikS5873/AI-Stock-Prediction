@@ -225,8 +225,11 @@ def test_individual():
         if row["date"] >= meta["test"][0] else row for row in rows
     ]
     second = forecast.train("A", {"A": changed}, quick=True)
-    for field in ("scale", "normalized_radius", "volatility_floor", "choices", "weights"):
-        assert meta[field] == second[field]
+    assert meta["choices"] == second["choices"]
+    assert meta["volatility_floor"] == second["volatility_floor"]
+    # Parallel tree prediction can sum identical terms in a different order.
+    for field in ("scale", "normalized_radius", "weights"):
+        assert meta[field] == pytest.approx(second[field], rel=1e-12, abs=1e-14)
 
 
 def test_trades_and_batch(client, monkeypatch):
@@ -387,3 +390,31 @@ def test_hosted_token_verification(monkeypatch):
         with pytest.raises(HTTPException) as failure:
             verify(**bad)
         assert failure.value.status_code == 401
+
+
+def test_supabase_pooler_tls(monkeypatch):
+    import db
+    import ssl
+
+    monkeypatch.setenv("FOLIO_SUPABASE", "1")
+    monkeypatch.setattr(
+        db, "dotenv_values", lambda *a, **kw: dict(
+            SUPABASE_URL="https://project.supabase.co",
+            SUPABASE_PUBLISHABLE_KEY="test",
+            SUPABASE_JWKS_URL="https://project.supabase.co/auth/v1/.well-known/jwks.json",
+            SUPABASE_DB_PASSWORD="test",
+            SUPABASE_DB_USER="postgres.project",
+            SUPABASE_DB_HOST="pooler.supabase.com",
+        )
+    )
+    for key in ("SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY", "SUPABASE_JWKS_URL"):
+        monkeypatch.setenv(key, "")
+    options = db.database_url().query
+    assert options["sslmode"] == "verify-full"
+    certificate = Path(options["sslrootcert"])
+    assert certificate.is_absolute()
+    roots = ssl.create_default_context(cafile=str(certificate)).get_ca_certs()
+    assert any(
+        ("commonName", "Supabase Root 2021 CA") in attr
+        for root in roots for attr in root["subject"]
+    )

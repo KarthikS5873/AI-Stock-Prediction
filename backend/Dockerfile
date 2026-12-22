@@ -4,6 +4,7 @@ WORKDIR /app
 COPY requirements.txt ml.txt ./
 RUN pip install --no-cache-dir -r ml.txt
 COPY *.py alembic.ini ./
+COPY certs ./certs
 COPY routers ./routers
 COPY migrations ./migrations
 CMD ["uvicorn","main:app","--host","0.0.0.0"]

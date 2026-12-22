@@ -41,7 +41,7 @@ def database_url():
         database="postgres",
         query={
             "sslmode": "verify-full",
-            "sslrootcert": "system",
+            "sslrootcert": str(Path(__file__).resolve().parent / "certs" / "prod-ca-2021.crt"),
             "connect_timeout": "10",
         },
     )

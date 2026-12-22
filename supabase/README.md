@@ -14,6 +14,8 @@ npx.cmd supabase db query --remote --read-only --workdir .. "select table_schema
 
 ## Configuration
 
+The session pooler uses TLS with `verify-full`. The backend includes [Supabase's public root certificate](https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt) in `backend/certs`. This CA applies only to the app's database connection. Review [Supabase's SSL guidance](https://supabase.com/docs/guides/platform/ssl-enforcement) and update the certificate when the CA rotates or before it expires in April 2031.
+
 `frontend/.env.local` contains VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY. These two values are public and built into the browser bundle by Vite. Never put a password or service role key in Vite configuration.
 
 `backend/.env.supabase` contains SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, SUPABASE_JWKS_URL, SUPABASE_DB_HOST, SUPABASE_DB_USER and SUPABASE_DB_PASSWORD. Use the supplied IPv4 session pooler on port 5432. The user enters the raw password directly in this ignored file. Quote special characters. The app constructs a SQLAlchemy URL and requires TLS with certificate verification. Environment templates for a fresh checkout are below.
