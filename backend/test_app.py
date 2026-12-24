@@ -56,6 +56,7 @@ def mock_prices(symbol):
         rows.append(
             dict(
                 date=str(day.date()),
+                open=p - 0.1,
                 adjusted=p,
                 close=p,
                 high=p + 1,
@@ -191,6 +192,89 @@ def test_regularized_scale():
     assert forecast.fit_scale(np.zeros_like(raw), targets, 5, 4) == 0.1
 
 
+def test_direction_features_at_origin():
+    import direction
+
+    market = mock_prices("A")["data"]
+    rows = mock_prices("B")["data"]
+    frame = direction.features(rows, market)
+    origin = market[100]["date"]
+    truncated = direction.features(rows[:101], market[:101])
+    pd.testing.assert_series_equal(frame.loc[origin], truncated.loc[origin])
+    broken = direction.features(rows[:98] + rows[99:], market)
+    assert broken.loc[origin].isna().any()
+    assert np.isfinite(frame.loc[origin]).all()
+    with pytest.raises(ValueError):
+        direction.features(rows + rows[-1:], market)
+
+
+def test_direction_membership_and_purging():
+    import direction
+
+    index = mock_prices("A")["data"]
+    dates = [r["date"] for r in index]
+    rows = mock_prices("B")["data"]
+    block = direction.examples("B", rows[:200] + rows[201:], index, 5)
+    assert dates[196] not in block.index
+    assert dates[213] not in block.index
+    eligible = direction.members(block, [(dates[42], dates[170])])
+    assert eligible.index.min() == dates[42] and eligible.index.max() == dates[170]
+    for fit, check in direction.folds(eligible):
+        assert fit.end.max() < check.index.min()
+        assert check.end.max() <= eligible.end.max()
+
+
+def test_direction_counts_flat_targets_and_all_forecasts():
+    import direction
+
+    result = direction.score(np.array([-1, 0, 1, 1]), np.array([-1, 1, -1, 1]))
+    assert result["n"] == 4 and result["flat"] == 1
+    assert result["accuracy"] == 0.5
+    assert result["balanced"] == 0.75
+    with pytest.raises(ValueError):
+        direction.score(np.array([-1, 1]), np.array([-1, np.nan]))
+
+
+def test_stock_direction_model_and_serving_match():
+    import direction
+
+    index = mock_prices("A")["data"]
+    rows = mock_prices("B")["data"]
+    inputs = direction.stock_features(rows, index)
+    labels = direction.examples("B", rows, index, 5)
+    train = inputs.join(labels[["target", "end"]]).dropna()
+    fitted = direction.fit_stock(train[train.end < rows[225]["date"]])
+    calls = direction.stock_calls(fitted, inputs.iloc[[-1]])
+    selected = "Stock Extra Trees"
+    bundle = dict(
+        models={"B": fitted[selected]}, selected=selected, horizon=5,
+        version="test", results={"B": {"accuracy": 0.52, "n": 15}},
+    )
+    signal = direction.predict(bundle, "B", rows, index, 5)
+    assert signal["label"] == ("Up" if calls[selected][0] > 0 else "Down")
+    assert direction.predict(bundle, "B", rows, index, 10) is None
+    assert direction.predict(bundle, "B", rows[:-1], index, 5) is None
+    assert direction.predict(bundle, "B", rows[:190] + rows[191:], index, 5) is None
+    assert direction.predict(bundle, "X", rows, index, 5) is None
+    assert direction.predict(None, "B", rows, index, 5) is None
+    pd.testing.assert_series_equal(
+        inputs.iloc[221], direction.stock_features(rows[:222], index[:222]).iloc[-1]
+    )
+
+
+def test_direction_selection_rewards_consistent_validation():
+    import direction
+
+    folds = [
+        {"scores": {
+            "stable": {"accuracy": 0.52, "balanced": 0.52},
+            "fragile": {"accuracy": acc, "balanced": 0.50},
+        }}
+        for acc in (0.90, 0.45, 0.90)
+    ]
+    assert direction.select(folds) == "stable"
+
+
 def test_forecast_interval_uses_origin_volatility():
     meta = {"volatility_floor": 0.01, "normalized_radius": 3.0}
     assert forecast.interval_radius(meta, 0.005) == pytest.approx(0.03)
@@ -278,10 +362,20 @@ def test_trades_and_batch(client, monkeypatch):
     assert trade("A", "sell", 3, 90).status_code == 201
     assert client.get(path, headers=owner).json()["basis"] == 80
     endpoint = "/api/v1/predictions"
+    import direction
+
+    def classify(bundle, symbol, rows, market, horizon):
+        assert market[-1]["date"] == rows[-1]["date"]
+        return {"label": "Down", "model": "test", "version": "1"}
+
+    monkeypatch.setattr(direction, "predict", classify)
     batch = client.post(
         endpoint + "/batch", headers=owner, json={"symbols": ["A", "B", "A", "MISSING"]}
     ).json()
     assert len(batch["results"]) == 2 and "MISSING" in batch["errors"]
+    assert batch["results"][0]["direction"]["label"] == "Down"
+    assert batch["results"][0]["returns"]["Ensemble"] == 0.01
+    assert client.get(endpoint, headers=owner).json()[0]["result"]["direction"]["version"] == "1"
     assert len(client.get(endpoint, headers=owner).json()) == 2
     assert not client.get(endpoint, headers=other).json()
 

@@ -6,6 +6,7 @@ import {
   useData,
   Load,
   Card,
+  Direction,
   Form,
   Feed,
   Graph,
@@ -177,6 +178,7 @@ function CompareStocks() {
                     <th>Stock</th>
                     <th>As of</th>
                     <th>Sessions</th>
+                    <th>Direction · experimental</th>
                     <th>Ensemble</th>
                     <th>Target 90% range</th>
                     <th>Bundle coverage</th>
@@ -192,6 +194,9 @@ function CompareStocks() {
                       </td>
                       <td>{r.date}</td>
                       <td>{r.horizon}</td>
+                      <td>
+                        <Direction signal={r.direction} />
+                      </td>
                       <td>{pct(r.returns.Ensemble)}</td>
                       <td>{r.interval.map(pct).join(" to ")}</td>
                       <td>{pct(r.coverage)}</td>
@@ -209,8 +214,10 @@ function CompareStocks() {
             </p>
           ))}
           <small>
-            Adjusted returns. Ranges use historical calibration errors. Lower
-            RMSE means smaller test errors. Forecasts are saved in Predictions.
+            A separate stock classifier estimates direction. It can disagree
+            with the return ensemble. Ranges use historical calibration errors.
+            Lower RMSE means smaller test errors. Forecasts are saved in
+            Predictions.
           </small>
         </>
       )}
@@ -326,6 +333,7 @@ export function Stocks({ picks = false, compact = false }) {
                           {!compact && (
                             <>
                               <th>Forecast</th>
+                              <th>Direction · experimental</th>
                               <th>Save</th>
                             </>
                           )}
@@ -363,6 +371,9 @@ export function Stocks({ picks = false, compact = false }) {
                                           : "Individual"}
                                       </small>
                                     )}
+                                  </td>
+                                  <td>
+                                    <Direction signal={r.direction} />
                                   </td>
                                   <td>
                                     <button
@@ -440,6 +451,17 @@ function Result({ r }) {
       <small>
         {r.date} · {r.model} · v{r.version}
       </small>
+      {r.direction && (
+        <>
+          <h3>Experimental direction</h3>
+          <Direction signal={r.direction} />
+          <small>
+            {r.direction.model} · v{r.direction.version}. This classifier can
+            disagree with the return forecast. Past accuracy describes the full
+            test period.
+          </small>
+        </>
+      )}
       {Object.entries(r.returns).map(([k, v]) => (
         <p key={k}>
           {k} <b>{pct(v)}</b>
@@ -678,6 +700,27 @@ export function Models() {
                 {k} · {v.state} · {v.at}
               </p>
             ))}
+            {d.direction && (
+              <div>
+                <h3>Experimental direction · {d.direction.selected}</h3>
+                <p>
+                  {d.direction.horizon} sessions ·{" "}
+                  {d.direction.test.join(" to ")} ·{" "}
+                  {d.direction.metrics.n.toLocaleString("en-IN")} paired
+                  forecasts
+                </p>
+                <p>
+                  Overall accuracy {pct(d.direction.metrics.accuracy)} · Return
+                  ensemble sign {pct(d.direction.previous.accuracy)} · Balanced
+                  accuracy {pct(d.direction.metrics.balanced)}
+                </p>
+                <small>
+                  These figures weight each observation equally. The test period
+                  was reused during development. The improvement may reflect
+                  sampling variation.
+                </small>
+              </div>
+            )}
             {!d.models.length && (
               <p>
                 No model bundles loaded. Train on observed data and restart the

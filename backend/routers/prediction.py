@@ -1,5 +1,6 @@
 from typing import Annotated, Literal
 
+import direction
 import forecast
 import providers
 from auth import current, limit
@@ -32,12 +33,12 @@ def coverage():
 
 def benchmark():
     try:
-        return providers.calendar()
+        return providers.benchmark_rows()
     except ValueError:
         raise HTTPException(503, "Recent index sessions unavailable.")
 
 
-def run(body, days):
+def run(body, market):
     if (
         body.symbol == "POOLED"
         or ("POOLED" if body.pooled else body.symbol) not in forecast.registry
@@ -47,9 +48,14 @@ def run(body, days):
     if not usable(feed["data"]) or feed["status"] == "stale":
         raise HTTPException(503, "Recent price history unavailable.")
     try:
-        return forecast.infer(
+        days = [r["date"] for r in market]
+        result = forecast.infer(
             body.symbol, feed["data"], body.pooled, body.explain, days
         )
+        result["direction"] = direction.predict(
+            forecast.classifier, body.symbol, feed["data"], market, result["horizon"]
+        )
+        return result
     except KeyError:
         raise HTTPException(409, "Symbol or model unavailable in this bundle.")
     except ValueError:
@@ -71,11 +77,11 @@ class Batch(BaseModel):
 
 @router.post("/predictions/batch", dependencies=[Depends(limit)])
 def compare(body: Batch, s=Depends(db), u=Depends(current)):
-    days = benchmark()
+    market = benchmark()
     results, errors = [], {}
     for symbol in dict.fromkeys(body.symbols):
         try:
-            results.append(run(RequestBody(symbol=symbol, pooled=body.pooled), days))
+            results.append(run(RequestBody(symbol=symbol, pooled=body.pooled), market))
         except HTTPException as exc:
             errors[symbol] = exc.detail
     for result in results:

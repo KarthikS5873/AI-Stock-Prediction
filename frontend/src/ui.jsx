@@ -79,6 +79,17 @@ export function Load({ req, children }) {
 export const num = (v) =>
   v == null ? "—" : v.toLocaleString("en-IN", { maximumFractionDigits: 2 });
 export const pct = (v) => (v == null ? "—" : num(v * 100) + "%");
+export function Direction({ signal }) {
+  if (!signal) return <span aria-label="Direction unavailable">—</span>;
+  return (
+    <div>
+      <strong>{signal.label}</strong>
+      <small>
+        {pct(signal.accuracy)} correct on {signal.n} historical forecasts
+      </small>
+    </div>
+  );
+}
 export const money = (v) => (v == null ? "—" : "₹" + num(v));
 export function Brand() {
   return (

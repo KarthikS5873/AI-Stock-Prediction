@@ -23,4 +23,6 @@ Open /docs or /openapi.json on the running FastAPI server for the route paramete
 | PUT or DELETE /portfolios/{id}/{symbol} | Set quantity and cost or remove a holding |
 | GET /monitoring | Latest cache timestamps, process provider health and model results |
 
+The screener, single forecast and batch results can include `direction` for a five-session forecast. The fields are `label` (Up or Down), `model`, `version`, `accuracy`, `balanced`, `n`, `flat` and `up_calls`. Statistics describe all historical test observations for that stock. The separate direction model is the same for individual and pooled return requests. Clients should allow missing or null direction when the classifier or recent history is unavailable and for earlier saved predictions. Monitoring reports aggregate direction results in `direction`.
+
 Provider responses expose data, source, status and fetched time. Missing observations remain null or empty. Returns are fractional. Status 401 means missing or expired authentication, 404 conceals other users' portfolios, 409 signals conflicts or absent models, 422 means validation failed and 503 signals unavailable required data. Login, registration and prediction share a 15 requests per minute per client address limit in each process.
