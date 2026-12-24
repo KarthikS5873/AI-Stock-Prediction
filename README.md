@@ -9,6 +9,7 @@ Local investment research for Indian equities and mutual funds. Review price his
 Use **start-local.cmd** for the separate SQLite workspace. Existing local accounts stay there. SQLite mode sends no email.
 
 * **NIFTY 50** lets you compare up to ten tickers using individual or pooled ensembles. Start with TCS and INFY. Open a ticker for the component forecasts and explanations.
+* **Experimental direction** shows a separate five-session up/down call and its historical hit rate. The call may differ from the expected return. [See all 50 stock results and baselines](DIRECTION_RESULTS.md).
 * **Portfolio** tracks multiple portfolios. Set an opening holding or record a completed buy or sell. The basket forecast requires complete coverage on a common date and horizon.
 * **Predictions** shows saved runs and observed outcomes once the horizon passes and caches refresh. **Model health** shows walk-forward selection and held-out errors. Lower RMSE is better.
 
@@ -32,11 +33,14 @@ Set-Location ../backend
 ../.venv/Scripts/python train.py NIFTY50 --horizon 5
 ../.venv/Scripts/python membership.py
 ../.venv/Scripts/python train.py POOLED --membership data/nifty-history.csv
+../.venv/Scripts/python train_direction.py --membership data/nifty-history.csv --report ../DIRECTION_RESULTS.md --install
 Set-Location ..
 .\start-local.cmd
 ```
 
-For a smaller run use `train.py TCS INFY RELIANCE` and skip the two pooled steps. Re-run individual failures by symbol. Restart the API after training. The pinned membership dataset ends on 30 November 2026. Replace it with reviewed dated intervals to extend the pool. See [method](MODEL_DOCUMENTATION.md).
+For a smaller run use `train.py TCS INFY RELIANCE` and skip membership, pooled and direction training. Re-run individual failures by symbol. Restart the API after training. The pinned membership dataset ends on 30 November 2026. Replace it with reviewed dated intervals to extend the pool. See [method](MODEL_DOCUMENTATION.md).
+
+Direction training uses the cached histories and the matching individual bundles. Use a frozen cache for comparisons. Omit `--install` for an evaluation only. With `--install`, the script leaves an existing classifier untouched unless the selected model beats the previous ensemble sign and both constant baselines in overall accuracy. For a trained browser check, set both `E2E_TRAINED` and `E2E_DIRECTION` to `1` before `npm run e2e`.
 
 The fresh setup above runs locally. To connect to the hosted project, configure the frontend and backend, rebuild and run `.\start.cmd`. Both Windows launchers start a background refresh thread. Other launch methods can use `../.venv/Scripts/python refresh.py --loop` from backend with the same environment as the API. Run one worker per database. The screener reads cached histories and may take a few minutes to populate.
 

@@ -11,6 +11,10 @@ router = APIRouter(dependencies=[Depends(current)])
 @router.get("/monitoring")
 def status(s=Depends(db)):
     return dict(
+        direction={
+            k: forecast.classifier[k]
+            for k in ("selected", "version", "horizon", "test", "metrics", "previous")
+        } if forecast.classifier else None,
         sources=providers.health,
         latest={
             t.__tablename__: s.query(func.max(t.fetched)).scalar()

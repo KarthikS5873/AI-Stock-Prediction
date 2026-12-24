@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 import joblib
+import direction
 import numpy as np
 import pandas as pd
 from db import Model, Session, now
@@ -29,6 +30,7 @@ FEATURES = [
 ]
 WINDOW = 10
 registry = {}
+classifier = None
 
 
 def features(rows, horizon):
@@ -412,6 +414,8 @@ def train(name, data, horizon=5, membership=None, quick=False, calendar=None):
 
 
 def load():
+    global classifier
+    classifier = direction.load(ROOT)
     registry.clear()
     records = []
     for path in sorted(ROOT.glob("*.joblib"), reverse=True):

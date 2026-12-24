@@ -1,6 +1,15 @@
 import { test, expect } from "vitest";
 import { renderToStaticMarkup as render } from "react-dom/server";
-import { chartWindow, Stamp, Graph, money, pct, Load } from "./ui";
+import { chartWindow, Stamp, Graph, money, pct, Load, Direction } from "./ui";
+
+test("direction discloses the size of the historical test", () => {
+  expect(render(<Direction />)).toContain("—");
+  const signal = { label: "Down", accuracy: 0.51, n: 217 };
+  const text = render(<Direction signal={signal} />);
+  expect(text).toContain("Down");
+  expect(text).toContain("51% correct on 217 historical forecasts");
+  expect(text).not.toContain("confidence");
+});
 test("absent values remain missing", () => {
   expect(money(null)).toBe("—");
   expect(pct(0)).toBe("0%");

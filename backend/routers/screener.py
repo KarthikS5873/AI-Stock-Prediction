@@ -1,5 +1,6 @@
 from datetime import timezone
 
+import direction
 import forecast
 import providers as feeds
 from auth import current
@@ -78,7 +79,8 @@ def screen(
         ]
         feed["source"] = "Local model inventory"
     try:
-        days = feeds.calendar()
+        market = feeds.benchmark_rows()
+        days = [r["date"] for r in market]
     except ValueError:
         days = []
     cache = {
@@ -116,6 +118,9 @@ def screen(
                     interval=result["interval"],
                     horizon=result["horizon"],
                     version=result["version"],
+                    direction=direction.predict(
+                        forecast.classifier, symbol, rows, market, result["horizon"]
+                    ),
                 )
             except (KeyError, ValueError):
                 pass

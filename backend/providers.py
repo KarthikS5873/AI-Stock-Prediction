@@ -123,7 +123,7 @@ def completed(day):
     return day < local.date() or (day == local.date() and local.hour >= 16)
 
 
-def calendar():
+def benchmark_rows():
     feed = prices("^NSEI")
     rows = feed["data"]
     if feed["status"] == "stale" or not rows or not usable(rows):
@@ -134,7 +134,11 @@ def calendar():
         for a, b in zip(dates, dates[1:])
     ):
         raise ValueError("Incomplete index history")
-    return dates
+    return rows
+
+
+def calendar():
+    return [row["date"] for row in benchmark_rows()]
 
 
 def usable(rows):

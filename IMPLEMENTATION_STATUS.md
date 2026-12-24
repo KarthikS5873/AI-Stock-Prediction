@@ -1,5 +1,7 @@
 # Verification on 22 December 2026
 
+The later [direction experiment](DIRECTION_RESULTS.md) replayed these 10,775 individual observations. Equal-weight stock accuracy rose from 50.32% to 51.25%. Overall accuracy rose from 50.25% to 51.18%, versus 50.83% for always predicting down. The improvement is uncertain. The separate classifier leaves the return estimates below unchanged.
+
 The Windows workspace trained 50 individual bundles and a three-model pooled ensemble. The market cache includes the NIFTY index, the current 50 stocks and eight former members. Ten missing terminal closes were recovered using the dated NSE file. The most recent completed price date at verification was 21 December.
 
 | Five-session evaluation | RMSE | MAE | Zero RMSE | 90% range coverage | Mean range width |

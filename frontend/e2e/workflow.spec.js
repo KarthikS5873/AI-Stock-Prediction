@@ -34,6 +34,14 @@ test("new investor", async ({ page }) => {
     await expect(
       page.getByRole("table").first().locator("tbody tr"),
     ).toHaveCount(2);
+    if (process.env.E2E_DIRECTION === "1") {
+      await expect(
+        page
+          .getByRole("table")
+          .first()
+          .getByText(/correct on .* historical forecasts/),
+      ).toHaveCount(2);
+    }
     await page.screenshot({ path: "test-results/comparison.png" });
   }
   await page.getByRole("link", { name: "Portfolio", exact: true }).click();
